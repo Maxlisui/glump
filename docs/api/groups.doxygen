@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+
+/**
+ * @defgroup glump_core Core types
+ * @brief Fixed-size index and extent types.
+ */
+
+/**
+ * @defgroup glump_execution Execution
+ * @brief Tokens, executors, execution scopes, and work submission.
+ */
+
+/**
+ * @defgroup glump_buffers Buffers
+ * @brief Buffer owners, storage policies, factories, and data operations.
+ */
+
+/**
+ * @defgroup glump_views Views
+ * @brief Non-owning data views and view creation functions.
+ */

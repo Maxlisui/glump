@@ -1,0 +1,7 @@
+.direnv
+.env
+build
+preset-builds
+CMakeUserPresets.json
+compile_commands.json
+docs/_build

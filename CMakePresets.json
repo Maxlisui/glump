@@ -1,0 +1,138 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/preset-builds/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "base-acpp",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": {
+        "AdaptiveCpp_DIR": "$env{AdaptiveCpp_DIR}",
+        "GLUMP_SYCL_IMPLEMENTATION": "AdaptiveCpp"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "debug-test",
+      "displayName": "Debug with Tests",
+      "inherits": "debug",
+      "cacheVariables": {
+        "GLUMP_BUILD_TESTS": "ON",
+        "GLUMP_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "release-test",
+      "displayName": "Release with Tests",
+      "inherits": "release",
+      "cacheVariables": {
+        "GLUMP_BUILD_TESTS": "ON",
+        "GLUMP_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "debug-acpp",
+      "displayName": "Debug with AdaptiveCpp",
+      "description": "Requires AdaptiveCpp: set AdaptiveCpp_DIR (or CMAKE_PREFIX_PATH) if it is not in a standard prefix.",
+      "inherits": [ "debug", "base-acpp"]
+    },
+    {
+      "name": "release-acpp",
+      "displayName": "Release with AdaptiveCpp",
+      "description": "Requires AdaptiveCpp: set AdaptiveCpp_DIR (or CMAKE_PREFIX_PATH) if it is not in a standard prefix.",
+      "inherits": [ "release", "base-acpp"]
+    },
+    {
+      "name": "debug-acpp-test",
+      "displayName": "Debug and Tests with AdaptiveCpp",
+      "description": "Requires AdaptiveCpp: set AdaptiveCpp_DIR (or CMAKE_PREFIX_PATH) if it is not in a standard prefix.",
+      "inherits": [ "debug-test", "base-acpp"]
+    },
+    {
+      "name": "release-acpp-test",
+      "displayName": "Release and Tests with AdaptiveCpp",
+      "description": "Requires AdaptiveCpp: set AdaptiveCpp_DIR (or CMAKE_PREFIX_PATH) if it is not in a standard prefix.",
+      "inherits": [ "release-test", "base-acpp"]
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "debug-test",
+      "configurePreset": "debug-test"
+    },
+    {
+      "name": "release-test",
+      "configurePreset": "release-test"
+    },
+    {
+      "name": "debug-acpp",
+      "configurePreset": "debug-acpp"
+    },
+    {
+      "name": "release-acpp",
+      "configurePreset": "release-acpp"
+    },
+    {
+      "name": "debug-acpp-test",
+      "configurePreset": "debug-acpp-test"
+    },
+    {
+      "name": "release-acpp-test",
+      "configurePreset": "release-acpp-test"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "debug-test",
+      "configurePreset": "debug-test"
+    },
+    {
+      "name": "release-test",
+      "configurePreset": "release-test"
+    },
+    {
+      "name": "debug-acpp-test",
+      "configurePreset": "debug-acpp-test"
+    },
+    {
+      "name": "release-acpp-test",
+      "configurePreset": "release-acpp-test"
+    }
+  ]
+}
