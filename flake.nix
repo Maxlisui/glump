@@ -15,6 +15,7 @@
         gdb
         git
         python3
+        just
 
         # build tools
         cmake
