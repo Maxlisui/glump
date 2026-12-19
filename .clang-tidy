@@ -11,6 +11,7 @@ CheckOptions:
     value: '^(DEBUG_|GLUMP_)'
 Checks: '*,
 -altera-*,
+-hicpp-*,
 -fuchsia-*,
 -zircon-*,
 -bugprone-easily-swappable-parameters,
