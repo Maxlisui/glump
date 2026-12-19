@@ -11,11 +11,23 @@ Read the documentation in [`docs/`](docs/index.md). To build the local HTML site
 
 ```sh
 python -m venv .venv
-.venv/bin/pip install -r requirements-docs.txt
+.venv/bin/pip install -r requirements.txt
 just docs
 ```
 
 The generated site is written to `docs/_build/html`.
+
+## Benchmarks
+
+Install the Python dependencies and run the benchmark suite:
+
+```sh
+.venv/bin/pip install -r requirements.txt
+just bench
+```
+
+The interactive HTML report is written to
+`preset-builds/bench/benchmark-report.html`.
 
 ## License
 

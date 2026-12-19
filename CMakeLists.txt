@@ -18,6 +18,10 @@ if(GLUMP_INSTALL)
   include(GlumpInstall)
 endif()
 
+if(GLUMP_BUILD_BENCHMARKS)
+  add_subdirectory(benchmarks)
+endif()
+
 if(GLUMP_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

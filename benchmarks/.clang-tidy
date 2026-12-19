@@ -1,0 +1,10 @@
+---
+InheritParentConfig: true
+Checks: '
+-*-magic-numbers,
+-*-cognitive-complexity,
+-*-avoid-non-const-global-variables,
+-*-owning-memory,
+-cert-err58-cpp,
+-clang-analyzer-deadcode.DeadStores,
+'

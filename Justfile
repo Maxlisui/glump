@@ -23,6 +23,16 @@ _build_test preset: (_configure_test preset)
 test preset=default_preset: (_build_test preset)
   ctest --preset {{preset}}-test
 
+# Run benchmarks and generate the HTML report
+bench preset="bench": (build preset)
+  #!/usr/bin/env bash
+  set -euo pipefail
+  python="${PYTHON:-}"
+  if [[ -z "$python" && -x .venv/bin/python ]]; then
+    python=.venv/bin/python
+  fi
+  exec "${python:-python3}" scripts/bench.py --preset {{preset}}
+
 # Check/fix the formatting of the project
 [arg('mode', pattern='check|write')]
 format mode="check":

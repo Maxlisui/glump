@@ -17,7 +17,7 @@ if [[ ! -x "$SPHINX_BUILD" ]]; then
   SPHINX_BUILD="$(command -v sphinx-build || true)"
 fi
 if [[ -z "$SPHINX_BUILD" ]]; then
-  echo "sphinx-build not found. Install requirements-docs.txt or set SPHINX_BUILD."
+  echo "sphinx-build not found. Install requirements.txt or set SPHINX_BUILD."
   exit 1
 fi
 

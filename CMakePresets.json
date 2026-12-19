@@ -81,6 +81,14 @@
       "displayName": "Release and Tests with AdaptiveCpp",
       "description": "Requires AdaptiveCpp: set AdaptiveCpp_DIR (or CMAKE_PREFIX_PATH) if it is not in a standard prefix.",
       "inherits": [ "release-test", "base-acpp"]
+    },
+    {
+      "name": "bench",
+      "displayName": "Benchmarks",
+      "inherits": "release-acpp",
+      "cacheVariables": {
+        "GLUMP_BUILD_BENCHMARKS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -115,6 +123,10 @@
     {
       "name": "release-acpp-test",
       "configurePreset": "release-acpp-test"
+    },
+    {
+      "name": "bench",
+      "configurePreset": "bench"
     }
   ],
   "testPresets": [

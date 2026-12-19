@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 option(GLUMP_BUILD_TESTS "Build the glump test suite" OFF)
+option(GLUMP_BUILD_BENCHMARKS "Build the glump benchmark suite" OFF)
 option(GLUMP_BUILD_SYCL_TESTS "Build glump SYCL tests when an implementation \
   is available" ON)
 option(GLUMP_BUILD_EXAMPLES "Build glump examples" OFF)
