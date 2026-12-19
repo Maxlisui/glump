@@ -11,6 +11,7 @@ CheckOptions:
     value: '^(DEBUG_|GLUMP_)'
 Checks: '*,
 -altera-*,
+-boost-*,
 -hicpp-*,
 -fuchsia-*,
 -zircon-*,
@@ -27,5 +28,6 @@ Checks: '*,
 -*-callee-namespace,
 -*-static-assert,
 -*-dcl03-c,
+-*-use-anonymous-namespace,
 -llvm-header-guard,
 '

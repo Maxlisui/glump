@@ -48,8 +48,8 @@ escape_regex() {
 }
 
 PROJECT_ROOT_RE="$(escape_regex "$PROJECT_ROOT")"
-SOURCE_FILTER="^${PROJECT_ROOT_RE}/(include|tests|src)/.*\\.(cpp|cc|cxx)$"
-HEADER_FILTER="^${PROJECT_ROOT_RE}/(include|tests|src)/.*"
+SOURCE_FILTER="^${PROJECT_ROOT_RE}/(include|tests|src|examples|benchmarks)/.*\\.(cpp|cc|cxx)$"
+HEADER_FILTER="^${PROJECT_ROOT_RE}/(include|tests|src|examples|benchmarks)/.*"
 
 RUN_CLANG_TIDY="${RUN_CLANG_TIDY:-run-clang-tidy}"
 if ! command -v "$RUN_CLANG_TIDY" >/dev/null 2>&1; then
