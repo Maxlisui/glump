@@ -57,13 +57,13 @@
           '';
         };
 
-        # nixpkgs' AdaptiveCpp is built against LLVM 18, so use the matching
+        # nixpkgs' AdaptiveCpp is built against LLVM 20, so use the matching
         # stdenv to keep the compiler and C++ standard library consistent.
-        acpp = (pkgs.mkShell.override { stdenv = pkgs.llvmPackages_18.stdenv; }) {
+        acpp = (pkgs.mkShell.override { stdenv = pkgs.llvmPackages_20.stdenv; }) {
           packages = commonPackages ++ [
             pkgs.adaptivecpp
             # AdaptiveCpp's omp flow links against clang's OpenMP runtime.
-            pkgs.llvmPackages_18.openmp
+            pkgs.llvmPackages_20.openmp
           ];
 
           shellHook = ''
