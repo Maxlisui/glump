@@ -62,8 +62,13 @@ ARGS=(
   -source-filter "$SOURCE_FILTER"
   -header-filter "$HEADER_FILTER"
   -quiet
-  -hide-progress
 )
+
+# -hide-progress is only available in newer run-clang-tidy versions.
+RUN_CLANG_TIDY_HELP="$("$RUN_CLANG_TIDY" --help 2>&1 || true)"
+if [[ "$RUN_CLANG_TIDY_HELP" == *"-hide-progress"* ]]; then
+  ARGS+=(-hide-progress)
+fi
 
 if [[ -n "${CLANG_TIDY_BIN:-}" ]]; then
   ARGS+=(-clang-tidy-binary "$CLANG_TIDY_BIN")
