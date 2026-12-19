@@ -46,7 +46,7 @@ public:
   }
 
 private:
-  sycl::queue queue_{};
+  sycl::queue queue_{}; // NOLINT(readability-redundant-member-init)
 };
 
 /** @ingroup glump_execution */
