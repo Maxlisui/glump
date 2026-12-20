@@ -71,7 +71,7 @@ just docs
 
 The generated site is written to `docs/_build/html`.
 
-## Benchmarks
+### Benchmarks
 
 Running the Benchmarks requires Python 3 with the dependencies listed in
 [requirements.txt](requirements.txt).
