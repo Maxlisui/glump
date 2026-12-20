@@ -66,8 +66,23 @@ reuse the same kernels at parameterized sizes.
 
 ## CI
 
-- [ ] Add a CI workflow; the `just ci` target exists, but no CI configuration is present yet.
-- [ ] Run formatting and clang-tidy validation.
-- [ ] Test GCC and Clang in debug and release configurations.
-- [ ] Test SYCL with AdaptiveCpp OMP, optionally CUDA.
+- [x] Add a CI workflow; the `just ci` target exists, but no CI configuration is present yet.
+  - `.github/workflows/ci.yml` runs on GitHub-hosted Ubuntu runners using the flake dev shells.
+- [x] Run formatting and clang-tidy validation.
+- [x] Test GCC and Clang in debug and release configurations.
+- [x] Test SYCL with AdaptiveCpp OMP, optionally CUDA.
+  - CUDA and HIP need GPU hardware and a self-hosted runner; hosted CI covers the
+    SYCL paths through the AdaptiveCpp OMP backend.
 - [ ] Add DPC++ coverage once that backend path is validated.
+
+Builds use ccache, persisted with `actions/cache` per compiler and preset.
+
+## Documentation and releases
+
+- [x] Build Sphinx documentation on pull requests and deploy it to GitHub Pages
+  from `main` (`.github/workflows/docs.yml`).
+- [ ] On the first release tag, publish versioned docs: point the root site at
+  the latest release, keep `main` docs under `/dev/`, and keep snapshots under
+  `/vX.Y.Z/`.
+- [ ] Add a tag-triggered release workflow using SemVer tags and GitHub
+  Releases.
