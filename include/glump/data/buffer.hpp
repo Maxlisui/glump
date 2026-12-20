@@ -38,6 +38,42 @@ template <typename Executor, typename T, size_t Dim>
 using storage_for_t = typename executor_traits<std::remove_cv_t<
     std::remove_reference_t<Executor>>>::template storage_type<T, Dim>;
 
+template <typename Range>
+using range_const_data_t = decltype(std::declval<const Range &>().data());
+
+template <typename Range>
+using range_mutable_data_t = decltype(std::declval<Range &>().data());
+
+template <typename Range>
+using range_size_t = decltype(std::declval<const Range &>().size());
+
+template <typename Pointer>
+using range_element_t = std::remove_cv_t<std::remove_pointer_t<Pointer>>;
+
+template <typename Range, typename T, typename = void>
+struct is_copy_source_range : std::false_type {};
+
+template <typename Range, typename T>
+struct is_copy_source_range<
+    Range,
+    T,
+    std::void_t<range_const_data_t<Range>, range_size_t<Range>>>
+    : std::bool_constant<
+          std::is_pointer_v<range_const_data_t<Range>> &&
+          std::is_same_v<range_element_t<range_const_data_t<Range>>, T> &&
+          std::is_convertible_v<range_size_t<Range>, size_t>> {};
+
+template <typename Range, typename T, typename = void>
+struct is_copy_destination_range : std::false_type {};
+
+template <typename Range, typename T>
+struct is_copy_destination_range<
+    Range,
+    T,
+    std::void_t<range_mutable_data_t<Range>, range_size_t<Range>>>
+    : std::bool_constant<std::is_same_v<range_mutable_data_t<Range>, T *> &&
+                         std::is_convertible_v<range_size_t<Range>, size_t>> {};
+
 template <typename T, size_t Dim, typename Storage, typename... Args>
 data_buffer<T, Dim, Storage> make_buffer_impl(const extent<Dim> &extents,
                                               Args &&...args) {
@@ -618,6 +654,37 @@ void copy_from(execution_host /*unused*/,
 
 /**
  * @ingroup glump_buffers
+ * @brief Copies a contiguous host range into a buffer synchronously.
+ *
+ * Convenience overload for contiguous ranges exposing `data()` and `size()`,
+ * such as `std::vector<T>` and `std::array<T, N>`. The range must contain
+ * exactly @ref glump::size elements (checked with `GLUMP_DEBUG_ASSERT` in
+ * Debug builds); the elements are then copied from `range.data()` as in the
+ * raw-pointer overload.
+ *
+ * @tparam T Element type.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @tparam Range Contiguous range type whose element type is `T`.
+ * @param buffer Destination buffer.
+ * @param range Source range with `size(buffer)` contiguous elements.
+ * @see glump::copy_from, glump::copy_into
+ */
+template <
+    typename T,
+    size_t Dim,
+    typename Storage,
+    typename Range,
+    std::enable_if_t<detail::is_copy_source_range<Range, T>::value, int> = 0>
+void copy_from(execution_host /*unused*/,
+               data_buffer<T, Dim, Storage> &buffer,
+               const Range                  &range) {
+  GLUMP_DEBUG_ASSERT(range.size() == size(buffer));
+  copy_from(execution_host{}, buffer, range.data());
+}
+
+/**
+ * @ingroup glump_buffers
  * @brief Copies host memory into a buffer from inside an execution scope.
  *
  * For @ref glump::execution_cpu, copies immediately on the calling thread.
@@ -651,6 +718,48 @@ void copy_from(Execution                    &execution,
 
 /**
  * @ingroup glump_buffers
+ * @brief Copies a contiguous host range into a buffer inside a scope.
+ *
+ * Convenience overload for contiguous ranges exposing `data()` and `size()`,
+ * such as `std::vector<T>` and `std::array<T, N>`. The range must contain
+ * exactly @ref glump::size elements (checked with `GLUMP_DEBUG_ASSERT` in
+ * Debug builds). The range must be an lvalue; temporaries are rejected because
+ * asynchronous backends retain a pointer to its storage, which must remain
+ * valid and unmodified until the enclosing dependency completes.
+ *
+ * @tparam Execution Execution handle type, excluding @ref
+ * glump::execution_host.
+ * @tparam T Element type.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @tparam Range Contiguous range type whose element type is `T`.
+ * @param execution Active execution handle.
+ * @param buffer Destination buffer.
+ * @param range Source range with `size(buffer)` contiguous elements.
+ * @see glump::copy_from, glump::wait
+ */
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          typename Range,
+          std::enable_if_t<
+              std::is_lvalue_reference_v<Range> &&
+                  !std::is_same_v<std::decay_t<Execution>, execution_host> &&
+                  detail::is_copy_source_range<
+                      std::remove_cv_t<std::remove_reference_t<Range>>,
+                      T>::value,
+              int> = 0>
+void copy_from(Execution                    &execution,
+               data_buffer<T, Dim, Storage> &buffer,
+               Range                       &&range) {
+  const auto &source_range = std::forward<Range>(range);
+  GLUMP_DEBUG_ASSERT(source_range.size() == size(buffer));
+  copy_from(execution, buffer, std::as_const(source_range).data());
+}
+
+/**
+ * @ingroup glump_buffers
  * @brief Copies a buffer into host memory synchronously.
  *
  * Copies the number of elements returned by @ref glump::size to the
@@ -671,6 +780,37 @@ void copy_into(execution_host /*unused*/,
                const data_buffer<T, Dim, Storage> &buffer,
                T                                  *dst) {
   storage_traits<Storage>::copy_into_host(buffer, dst);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Copies a buffer into a contiguous host range synchronously.
+ *
+ * Convenience overload for contiguous mutable ranges exposing `data()` and
+ * `size()`, such as `std::vector<T>` and `std::array<T, N>`. The range must
+ * contain exactly @ref glump::size elements (checked with
+ * `GLUMP_DEBUG_ASSERT` in Debug builds); the elements are then copied to
+ * `range.data()` as in the raw-pointer overload.
+ *
+ * @tparam T Element type.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @tparam Range Contiguous mutable range type whose element type is `T`.
+ * @param buffer Source buffer.
+ * @param range Destination range with `size(buffer)` writable elements.
+ * @see glump::copy_into, glump::copy_from
+ */
+template <typename T,
+          size_t Dim,
+          typename Storage,
+          typename Range,
+          std::enable_if_t<detail::is_copy_destination_range<Range, T>::value,
+                           int> = 0>
+void copy_into(execution_host /*unused*/,
+               const data_buffer<T, Dim, Storage> &buffer,
+               Range                              &range) {
+  GLUMP_DEBUG_ASSERT(range.size() == size(buffer));
+  copy_into(execution_host{}, buffer, range.data());
 }
 
 /**
@@ -705,6 +845,264 @@ void copy_into(Execution                          &execution,
                const data_buffer<T, Dim, Storage> &buffer,
                T                                  *dst) {
   storage_traits<Storage>::copy_into(execution, buffer, dst);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Copies a buffer into a contiguous host range inside a scope.
+ *
+ * Convenience overload for contiguous mutable ranges exposing `data()` and
+ * `size()`, such as `std::vector<T>` and `std::array<T, N>`. The range must
+ * contain exactly @ref glump::size elements (checked with
+ * `GLUMP_DEBUG_ASSERT` in Debug builds). For asynchronous backends the range
+ * storage must remain valid and must not be read until the enclosing
+ * dependency completes.
+ *
+ * @tparam Execution Execution handle type, excluding @ref
+ * glump::execution_host.
+ * @tparam T Element type.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @tparam Range Contiguous mutable range type whose element type is `T`.
+ * @param execution Active execution handle.
+ * @param buffer Source buffer.
+ * @param range Destination range with `size(buffer)` writable elements.
+ * @see glump::copy_into, glump::wait
+ */
+template <
+    typename Execution,
+    typename T,
+    size_t Dim,
+    typename Storage,
+    typename Range,
+    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host> &&
+                         detail::is_copy_destination_range<Range, T>::value,
+                     int> = 0>
+void copy_into(Execution                          &execution,
+               const data_buffer<T, Dim, Storage> &buffer,
+               Range                              &range) {
+  GLUMP_DEBUG_ASSERT(range.size() == size(buffer));
+  copy_into(execution, buffer, range.data());
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Copies one buffer into another synchronously on the host.
+ *
+ * Copies all elements of `source` into `destination`. Both buffers must have
+ * the same element type, rank, storage policy, and extents (extent equality is
+ * checked with `GLUMP_DEBUG_ASSERT` in Debug builds). Copying a buffer onto
+ * itself is a no-op. With @ref glump::sycl_storage both buffers are locked
+ * through host accessors for the duration of the copy, so this operation
+ * synchronizes with queued work; that blocking behavior is explicit in the
+ * @ref glump::host token.
+ *
+ * @tparam T Element type.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @param destination Buffer receiving the elements.
+ * @param source Source buffer.
+ * @see glump::clone, glump::copy_from, glump::copy_into
+ */
+template <typename T, size_t Dim, typename Storage>
+void copy(execution_host /*unused*/,
+          data_buffer<T, Dim, Storage>       &destination,
+          const data_buffer<T, Dim, Storage> &source) {
+  GLUMP_DEBUG_ASSERT(extents(destination) == extents(source));
+  storage_traits<Storage>::copy_host(destination, source);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Copies one buffer into another inside an execution scope.
+ *
+ * For @ref glump::execution_cpu the copy runs immediately on the calling
+ * thread. For @ref glump::execution_sycl it records an asynchronous device
+ * copy; the enclosing dependency completes when the destination has been
+ * written. Both buffers must have the same element type, rank, storage policy,
+ * and extents (extent equality is checked with `GLUMP_DEBUG_ASSERT` in Debug
+ * builds). Copying a buffer onto itself is a no-op.
+ *
+ * @tparam Execution Execution handle type, excluding @ref
+ * glump::execution_host.
+ * @tparam T Element type.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @param execution Active execution handle.
+ * @param destination Buffer receiving the elements.
+ * @param source Source buffer.
+ * @see glump::copy, glump::clone, glump::wait
+ */
+template <
+    typename Execution,
+    typename T,
+    size_t Dim,
+    typename Storage,
+    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
+                     int> = 0>
+void copy(Execution                          &execution,
+          data_buffer<T, Dim, Storage>       &destination,
+          const data_buffer<T, Dim, Storage> &source) {
+  GLUMP_DEBUG_ASSERT(extents(destination) == extents(source));
+  storage_traits<Storage>::copy(execution, destination, source);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Creates an independent copy of a buffer synchronously on the host.
+ *
+ * The returned buffer has the same element type, rank, storage policy, and
+ * extents as `source`, and contains a copy of its elements. This is the
+ * explicit copy equivalent for the move-only @ref glump::data_buffer. For
+ * @ref glump::sycl_storage allocation and copying synchronize through host
+ * accessors; that blocking behavior is explicit in the @ref glump::host token.
+ * To clone asynchronously, allocate a destination with @ref glump::make_buffer
+ * and use scoped @ref glump::copy inside an execution scope.
+ *
+ * @tparam T Element type.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @param source Buffer to copy.
+ * @return New buffer with the same shape, storage policy, and contents.
+ * @see glump::copy, glump::make_buffer
+ */
+template <typename T, size_t Dim, typename Storage>
+auto clone(execution_host /*unused*/,
+           const data_buffer<T, Dim, Storage> &source)
+    -> data_buffer<T, Dim, Storage> {
+  auto result = detail::make_buffer_impl<T, Dim, Storage>(extents(source));
+  storage_traits<Storage>::copy_host(result, source);
+  return result;
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Computes the minimum element synchronously on the host.
+ *
+ * Scans every element of `buffer` and returns the smallest value according to
+ * `operator<`. The buffer must not be empty (checked with
+ * `GLUMP_DEBUG_ASSERT` in Debug builds). For @ref glump::sycl_storage the scan
+ * runs through a blocking host accessor, so it synchronizes with queued work;
+ * that blocking behavior is explicit in the @ref glump::host token. To reduce
+ * on the device without blocking, use the scoped @ref glump::min_value overload
+ * and wait on the returned dependency explicitly.
+ *
+ * @tparam T Element type supporting `operator<`.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @param buffer Non-empty buffer to reduce.
+ * @return Minimum element value.
+ * @see glump::min_value, glump::host_view
+ */
+template <typename T, size_t Dim, typename Storage>
+[[nodiscard]] T min_value(execution_host /*unused*/,
+                          const data_buffer<T, Dim, Storage> &buffer) {
+  return storage_traits<Storage>::min_value_host(buffer);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Computes the maximum element synchronously on the host.
+ *
+ * Scans every element of `buffer` and returns the largest value according to
+ * `operator<`. The buffer must not be empty (checked with
+ * `GLUMP_DEBUG_ASSERT` in Debug builds). For @ref glump::sycl_storage the scan
+ * runs through a blocking host accessor, so it synchronizes with queued work;
+ * that blocking behavior is explicit in the @ref glump::host token. To reduce
+ * on the device without blocking, use the scoped @ref glump::max_value overload
+ * and wait on the returned dependency explicitly.
+ *
+ * @tparam T Element type supporting `operator<`.
+ * @tparam Dim Number of dimensions.
+ * @tparam Storage Storage policy tag.
+ * @param buffer Non-empty buffer to reduce.
+ * @return Maximum element value.
+ * @see glump::max_value, glump::min_value, glump::host_view
+ */
+template <typename T, size_t Dim, typename Storage>
+[[nodiscard]] T max_value(execution_host /*unused*/,
+                          const data_buffer<T, Dim, Storage> &buffer) {
+  return storage_traits<Storage>::max_value_host(buffer);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Records a minimum reduction into a result buffer inside a scope.
+ *
+ * Writes the minimum element of `input` into the single element of `result`.
+ * Both buffers must use the same storage policy and element type; `input`
+ * must not be empty and `size(result)` must be 1 (checked with
+ * `GLUMP_DEBUG_ASSERT` in Debug builds). For @ref glump::execution_cpu the
+ * reduction runs immediately on the calling thread. For
+ * @ref glump::execution_sycl it records a parallel device reduction on the
+ * command group's handler and writes the result asynchronously; this operation
+ * never waits for the device or reads the result back to the host. Call
+ * @ref glump::wait on the enclosing dependency and then explicitly transfer
+ * the result with @ref glump::copy_into (or a host view) before reading it.
+ *
+ * @tparam Execution Execution handle type, excluding @ref
+ * glump::execution_host.
+ * @tparam T Element type supporting `operator<`.
+ * @tparam Dim Number of dimensions of the input.
+ * @tparam Storage Storage policy tag.
+ * @param execution Active execution handle.
+ * @param input Non-empty input buffer to reduce.
+ * @param result One-element result buffer receiving the minimum.
+ * @see glump::min_value, glump::wait, glump::copy_into
+ */
+template <
+    typename Execution,
+    typename T,
+    size_t Dim,
+    typename Storage,
+    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
+                     int> = 0>
+void min_value(Execution                          &execution,
+               const data_buffer<T, Dim, Storage> &input,
+               data_buffer<T, 1, Storage>         &result) {
+  GLUMP_DEBUG_ASSERT(size(input) != 0);
+  GLUMP_DEBUG_ASSERT(size(result) == 1);
+  storage_traits<Storage>::min_value(execution, input, result);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Records a maximum reduction into a result buffer inside a scope.
+ *
+ * Writes the maximum element of `input` into the single element of `result`.
+ * Both buffers must use the same storage policy and element type; `input`
+ * must not be empty and `size(result)` must be 1 (checked with
+ * `GLUMP_DEBUG_ASSERT` in Debug builds). For @ref glump::execution_cpu the
+ * reduction runs immediately on the calling thread. For
+ * @ref glump::execution_sycl it records a parallel device reduction on the
+ * command group's handler and writes the result asynchronously; this operation
+ * never waits for the device or reads the result back to the host. Call
+ * @ref glump::wait on the enclosing dependency and then explicitly transfer
+ * the result with @ref glump::copy_into (or a host view) before reading it.
+ *
+ * @tparam Execution Execution handle type, excluding @ref
+ * glump::execution_host.
+ * @tparam T Element type supporting `operator<`.
+ * @tparam Dim Number of dimensions of the input.
+ * @tparam Storage Storage policy tag.
+ * @param execution Active execution handle.
+ * @param input Non-empty input buffer to reduce.
+ * @param result One-element result buffer receiving the maximum.
+ * @see glump::max_value, glump::min_value, glump::wait, glump::copy_into
+ */
+template <
+    typename Execution,
+    typename T,
+    size_t Dim,
+    typename Storage,
+    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
+                     int> = 0>
+void max_value(Execution                          &execution,
+               const data_buffer<T, Dim, Storage> &input,
+               data_buffer<T, 1, Storage>         &result) {
+  GLUMP_DEBUG_ASSERT(size(input) != 0);
+  GLUMP_DEBUG_ASSERT(size(result) == 1);
+  storage_traits<Storage>::max_value(execution, input, result);
 }
 
 /** @} */

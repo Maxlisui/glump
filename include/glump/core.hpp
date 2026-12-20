@@ -316,9 +316,10 @@ template <typename Dependency> struct dependency_traits;
  *   buffer creation;
  * - `make_host_view(buffer)` for non-const and const buffers;
  * - `make_view(execution, buffer)` for non-const and const buffers;
- * - synchronous host operations `fill_host`, `copy_from_host`, and
- *   `copy_into_host`;
- * - scoped operations `fill`, `copy_from`, and `copy_into`.
+ * - synchronous host operations `fill_host`, `copy_from_host`,
+ *   `copy_into_host`, `copy_host`, `min_value_host`, and `max_value_host`;
+ * - scoped operations `fill`, `copy_from`, `copy_into`, `copy`, `min_value`,
+ *   and `max_value`.
  *
  * The storage object must be movable; @ref glump::data_buffer owns it by
  * value. The built-in specializations are `storage_traits<host_storage>` and

@@ -29,8 +29,9 @@ inline constexpr execution_host host{};
 ```
 
 It is used for synchronous host operations such as `host_view`, `fill`,
-`clear`, `copy_from`, and `copy_into`. Passing `glump::host` to `view` or an
-execution handle is not supported; use the matching API for the access context.
+`clear`, `copy_from`, `copy_into`, `copy`, `clone`, `min_value`, and
+`max_value`. Passing `glump::host` to `view` or an execution handle is not
+supported; use the matching API for the access context.
 
 ## Executors and execution scopes
 
@@ -62,8 +63,10 @@ data-operation tokens.
 `glump::wait(dependency)` waits for one submission; `glump::wait(executor)`
 waits for all queued work. For SYCL, both wait paths use `wait_and_throw()`,
 so asynchronous errors are reported when waiting. Because scoped operations
-such as `copy_from`/`copy_into` may be asynchronous, host buffers passed to
-them must stay valid until the dependency completes.
+such as `copy_from`/`copy_into`, `copy`, `min_value`, and `max_value` may be
+asynchronous, host buffers passed to them must stay valid until the dependency
+completes. Scoped reductions write into a result buffer and never block; wait
+on the dependency and copy the result out explicitly.
 
 See {doc}`../api/execution` for the full reference, including the
 `executor_traits`, `execution_traits`, and `dependency_traits` contracts.

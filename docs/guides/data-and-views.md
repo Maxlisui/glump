@@ -88,3 +88,52 @@ Debug builds. Note that `extent_array::size()` is the rank (`Dim`), while
 `glump::size(buffer)` is the total number of scalar elements. See
 {doc}`../api/core`, {doc}`../api/buffers`, and {doc}`../api/views` for the full
 API reference.
+
+## Copying and reductions
+
+`copy_from` and `copy_into` accept either raw pointers or contiguous ranges
+exposing `data()` and `size()`, such as `std::vector` and `std::array`. The
+range size must match `glump::size(buffer)`:
+
+```cpp
+std::vector<double> input{1.0, 2.0, 3.0, 4.0};
+std::vector<double> output(4);
+
+glump::copy_from(glump::host, buffer, input);
+glump::copy_into(glump::host, buffer, output);
+```
+
+Buffer-to-buffer copying is available synchronously with the `glump::host`
+token and asynchronously inside an execution scope. `clone` creates a new
+buffer with the same shape, storage policy, and contents:
+
+```cpp
+glump::copy(glump::host, destination, source);
+auto copy = glump::clone(glump::host, source);
+
+glump::execute(execution, [&](auto &scope) {
+  glump::copy(scope, destination, source);
+});
+```
+
+`min_value(glump::host, buffer)` and `max_value(glump::host, buffer)` are
+explicitly synchronous host reductions. Inside an execution scope,
+`min_value(execution, input, result)` and `max_value(execution, input, result)`
+write the minimum or maximum into a one-element result buffer and record
+device work without waiting on the host. On SYCL these record a single
+`sycl::reduction` kernel initialized to the appropriate floating-point infinity
+or integral extremum; wait on the dependency and copy the result out
+explicitly:
+
+```cpp
+auto result = glump::make_buffer<double>(std::array{1});
+auto dependency = glump::execute(executor, [&](auto &scope) {
+  glump::min_value(scope, input, result);
+});
+glump::wait(dependency);
+glump::copy_into(glump::host, std::as_const(result), &minimum);
+```
+
+Scoped reductions never hide a blocking queue wait or host accessor. Reading a
+SYCL result through `copy_into(glump::host, ...)` or `host_view` is where host
+synchronization happens, and it is explicit in the API call.

@@ -6,6 +6,8 @@
 
 #include <array>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -70,6 +72,52 @@ TEST(CpuExecution, ConstViewThroughScope) {
     static_assert(std::is_same_v<decltype(const_view.at(0)), const int &>);
     EXPECT_EQ(const_view.at(1), 9);
   });
+}
+
+TEST(CpuExecution, RangeAndBufferCopy) {
+  glump::executor_cpu    executor;
+  auto                   source = glump::make_buffer<int>(std::array{2, 2});
+  auto                   target = glump::make_buffer<int>(std::array{2, 2});
+  const std::vector<int> input{1, 2, 3, 4};
+  std::vector<int>       output(input.size());
+
+  glump::execute(executor, [&](auto &execution) {
+    glump::copy_from(execution, source, input);
+    glump::copy(execution, target, std::as_const(source));
+    glump::copy_into(execution, std::as_const(target), output);
+  });
+
+  EXPECT_EQ(output, input);
+}
+
+TEST(CpuExecution, MinValue) {
+  glump::executor_cpu executor;
+  auto                input  = glump::make_buffer<double>(std::array{2, 2});
+  auto                result = glump::make_buffer<double>(std::array{1});
+  const std::vector<double> values{3.5, -1.25, 8.0, 2.0};
+  glump::copy_from(host, input, values);
+
+  auto dependency = glump::execute(executor, [&](auto &execution) {
+    glump::min_value(execution, std::as_const(input), result);
+  });
+  glump::wait(dependency);
+
+  EXPECT_EQ(glump::min_value(host, std::as_const(result)), -1.25);
+}
+
+TEST(CpuExecution, MaxValue) {
+  glump::executor_cpu executor;
+  auto                input  = glump::make_buffer<double>(std::array{2, 2});
+  auto                result = glump::make_buffer<double>(std::array{1});
+  const std::vector<double> values{3.5, -1.25, 8.0, 2.0};
+  glump::copy_from(host, input, values);
+
+  auto dependency = glump::execute(executor, [&](auto &execution) {
+    glump::max_value(execution, std::as_const(input), result);
+  });
+  glump::wait(dependency);
+
+  EXPECT_EQ(glump::max_value(host, std::as_const(result)), 8.0);
 }
 
 } // namespace

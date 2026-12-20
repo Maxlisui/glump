@@ -63,16 +63,24 @@ device; use `parallel_for` when parallelism is intended.
 
 SYCL buffers require a trivially copyable element type and 1–3 dimensions, and
 are value-initialized on creation (zero-initialized for arithmetic types).
-Scoped `copy_from` and `copy_into` operations are asynchronous, so host
-pointers passed to them must remain valid until the scope dependency completes.
-See {doc}`../api/buffers`, {doc}`../api/views`, and {doc}`../api/execution`
-for the detailed SYCL storage and execution behavior.
+Scoped `copy_from`, `copy_into`, `copy`, `min_value`, and `max_value`
+operations are asynchronous, so host pointers or ranges passed to them must
+remain valid until the scope dependency completes. Scoped reductions record a
+single SYCL reduction and write into a one-element result buffer without
+blocking; host reductions and `clone(glump::host, buffer)` synchronize through
+host accessors. See {doc}`../api/buffers`,
+{doc}`../api/views`, and {doc}`../api/execution` for the detailed SYCL storage
+and execution behavior.
 
 ## Toolchain notes
 
 - **AdaptiveCpp:** the repository test build uses
   `GLUMP_SYCL_IMPLEMENTATION=AdaptiveCpp` and `glump_enable_sycl` to set launch
   rules. `GLUMP_USE_SYCL` can be defined directly when compiling with `acpp`.
+  The Nix dev shell and CI use `ACPP_TARGETS=omp.library-only` because
+  AdaptiveCpp 25.10 can crash in its accelerated-CPU `SubCfgFormationPass` on
+  reduction kernels; override `ACPP_TARGETS=omp` to opt into the accelerated
+  CPU flavor when using a toolchain without that issue.
 - **DPC++:** select `GLUMP_SYCL_IMPLEMENTATION=DPC++` in the Glump test build;
   the CMake branch exists and will need validation once exercised.
 - **Debug CUDA builds:** Glump's own device paths avoid libstdc++'s

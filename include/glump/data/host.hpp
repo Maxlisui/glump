@@ -73,6 +73,32 @@ private:
   T *pointer_;
 };
 
+namespace detail {
+
+template <bool Minimum, typename T, size_t Dim>
+T reduce_host_value(const data_buffer<T, Dim, host_storage> &buffer) {
+  const auto &storage = buffer_access::storage(buffer);
+  assert(!storage.empty());
+  if (storage.empty()) {
+    return T{};
+  }
+  T result = storage.front();
+  for (const auto &element : storage) {
+    if constexpr (Minimum) {
+      if (element < result) {
+        result = element;
+      }
+    } else {
+      if (result < element) {
+        result = element;
+      }
+    }
+  }
+  return result;
+}
+
+} // namespace detail
+
 /**
  * @ingroup glump_buffers
  * @brief Storage traits implementation for @ref glump::host_storage.
@@ -312,6 +338,123 @@ template <> struct storage_traits<host_storage> {
                         const data_buffer<T, Dim, host_storage> &buffer,
                         T                                       *dst) {
     copy_into_host(buffer, dst);
+  }
+
+  /**
+   * @brief Copies one host buffer into another synchronously.
+   *
+   * Copies all elements between the underlying vectors. Both buffers must have
+   * the same size; copying a buffer onto itself is a no-op.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param destination Buffer receiving the elements.
+   * @param source Source buffer.
+   */
+  template <typename T, size_t Dim>
+  static void copy_host(data_buffer<T, Dim, host_storage>       &destination,
+                        const data_buffer<T, Dim, host_storage> &source) {
+    if (&destination == &source) {
+      return;
+    }
+    auto &destination_storage  = detail::buffer_access::storage(destination);
+    const auto &source_storage = detail::buffer_access::storage(source);
+    assert(destination_storage.size() == source_storage.size());
+    std::copy(source_storage.begin(),
+              source_storage.end(),
+              destination_storage.begin());
+  }
+
+  /**
+   * @brief Copies one host buffer into another inside a CPU scope.
+   *
+   * CPU execution is synchronous, so this forwards to @ref copy_host.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param execution Unused CPU execution handle.
+   * @param destination Buffer receiving the elements.
+   * @param source Source buffer.
+   */
+  template <typename T, size_t Dim>
+  static void copy(execution_cpu & /*unused*/,
+                   data_buffer<T, Dim, host_storage>       &destination,
+                   const data_buffer<T, Dim, host_storage> &source) {
+    copy_host(destination, source);
+  }
+
+  /**
+   * @brief Computes the minimum element of a host buffer.
+   *
+   * Scans the underlying vector with `operator<`. The buffer must not be
+   * empty; Debug builds assert this.
+   *
+   * @tparam T Element type supporting `operator<`.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Non-empty buffer to reduce.
+   * @return Minimum element value.
+   */
+  template <typename T, size_t Dim>
+  static T min_value_host(const data_buffer<T, Dim, host_storage> &buffer) {
+    return detail::reduce_host_value<true>(buffer);
+  }
+
+  /**
+   * @brief Computes the maximum element of a host buffer.
+   *
+   * Scans the underlying vector with `operator<`. The buffer must not be
+   * empty; Debug builds assert this.
+   *
+   * @tparam T Element type supporting `operator<`.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Non-empty buffer to reduce.
+   * @return Maximum element value.
+   */
+  template <typename T, size_t Dim>
+  static T max_value_host(const data_buffer<T, Dim, host_storage> &buffer) {
+    return detail::reduce_host_value<false>(buffer);
+  }
+
+  /**
+   * @brief Reduces a host buffer to its minimum inside a CPU scope.
+   *
+   * Computes the minimum synchronously and stores it in the single element of
+   * `result`.
+   *
+   * @tparam T Element type supporting `operator<`.
+   * @tparam Dim Number of dimensions of the input.
+   * @param execution Unused CPU execution handle.
+   * @param input Non-empty input buffer to reduce.
+   * @param result One-element result buffer.
+   */
+  template <typename T, size_t Dim>
+  static void min_value(execution_cpu & /*unused*/,
+                        const data_buffer<T, Dim, host_storage> &input,
+                        data_buffer<T, 1, host_storage>         &result) {
+    auto &result_storage = detail::buffer_access::storage(result);
+    assert(result_storage.size() == 1);
+    result_storage[0] = min_value_host(input);
+  }
+
+  /**
+   * @brief Reduces a host buffer to its maximum inside a CPU scope.
+   *
+   * Computes the maximum synchronously and stores it in the single element of
+   * `result`.
+   *
+   * @tparam T Element type supporting `operator<`.
+   * @tparam Dim Number of dimensions of the input.
+   * @param execution Unused CPU execution handle.
+   * @param input Non-empty input buffer to reduce.
+   * @param result One-element result buffer.
+   */
+  template <typename T, size_t Dim>
+  static void max_value(execution_cpu & /*unused*/,
+                        const data_buffer<T, Dim, host_storage> &input,
+                        data_buffer<T, 1, host_storage>         &result) {
+    auto &result_storage = detail::buffer_access::storage(result);
+    assert(result_storage.size() == 1);
+    result_storage[0] = max_value_host(input);
   }
 };
 

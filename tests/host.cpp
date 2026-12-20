@@ -126,4 +126,78 @@ TEST(HostAccess, FillClearCopyAndForEach) {
   EXPECT_EQ(glump::host_view(host, buffer).at(1, 1), 0);
 }
 
+TEST(HostCopy, ContiguousRangeOverloads) {
+  auto                   buffer = glump::make_buffer<int>(std::array{2, 2});
+  const std::vector<int> input{1, 2, 3, 4};
+
+  glump::copy_from(host, buffer, input);
+
+  std::vector<int> output(input.size());
+  glump::copy_into(host, buffer, output);
+  EXPECT_EQ(output, input);
+
+  std::array<int, 4> array_output{};
+  glump::copy_into(host, buffer, array_output);
+  EXPECT_EQ(array_output, (std::array<int, 4>{1, 2, 3, 4}));
+
+  const std::array<int, 4> array_input{-1, -2, -3, -4};
+  glump::copy_from(host, buffer, array_input);
+  glump::copy_into(host, buffer, output);
+  EXPECT_EQ(output, (std::vector<int>{-1, -2, -3, -4}));
+}
+
+TEST(HostCopy, BufferToBufferAndClone) {
+  auto source = glump::make_buffer<int>(std::array{2, 2});
+  auto target = glump::make_buffer<int>(std::array{2, 2});
+  glump::fill(host, target, 0);
+
+  const std::vector<int> input{4, 8, 15, 16};
+  glump::copy_from(host, source, input);
+  glump::copy(host, target, source);
+  glump::copy(host, target, target); // Self-copy is a no-op.
+
+  std::vector<int> output(input.size());
+  glump::copy_into(host, target, output);
+  EXPECT_EQ(output, input);
+
+  auto copy = glump::clone(host, source);
+  glump::clear(host, source);
+  glump::copy_into(host, copy, output);
+  EXPECT_EQ(output, input);
+}
+
+TEST(HostReduce, MinValue) {
+  auto                   buffer = glump::make_buffer<int>(std::array{2, 2});
+  const std::vector<int> input{5, -2, 9, 7};
+  glump::copy_from(host, buffer, input);
+
+  const auto &const_buffer = buffer;
+  EXPECT_EQ(glump::min_value(host, const_buffer), -2);
+
+  glump::executor_cpu executor{};
+  auto                result = glump::make_buffer<int>(std::array{1});
+  glump::execute(executor, [&](auto &execution) {
+    glump::min_value(execution, const_buffer, result);
+  });
+  glump::wait(executor);
+  EXPECT_EQ(glump::host_view(host, result).at(0), -2);
+}
+
+TEST(HostReduce, MaxValue) {
+  auto                   buffer = glump::make_buffer<int>(std::array{2, 2});
+  const std::vector<int> input{5, -2, 9, 7};
+  glump::copy_from(host, buffer, input);
+
+  const auto &const_buffer = buffer;
+  EXPECT_EQ(glump::max_value(host, const_buffer), 9);
+
+  glump::executor_cpu executor{};
+  auto                result = glump::make_buffer<int>(std::array{1});
+  glump::execute(executor, [&](auto &execution) {
+    glump::max_value(execution, const_buffer, result);
+  });
+  glump::wait(executor);
+  EXPECT_EQ(glump::host_view(host, result).at(0), 9);
+}
+
 } // namespace
