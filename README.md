@@ -7,7 +7,8 @@ views, and explicit execution abstractions, targeting CPU and SYCL backends.
 
 ## Documentation
 
-Read the documentation in [`docs/`](docs/index.md). To build the local HTML site:
+Read the documentation in [`docs/`](docs/index.md), or browse the published
+site at <https://maxlisui.github.io/glump/>. To build the local HTML site:
 
 ```sh
 python -m venv .venv

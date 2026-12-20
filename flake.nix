@@ -10,17 +10,26 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
 
+      pythonWithPackages = pkgs.python3.withPackages (ps: with ps; [
+        sphinx
+        myst-parser
+        breathe
+        furo
+        plotly
+      ]);
+
       commonPackages = with pkgs; [
         # convenience
         gdb
         git
-        python3
+        pythonWithPackages
         just
 
         # build tools
         cmake
         ninja
         pkg-config
+        ccache
 
         # documentation
         doxygen

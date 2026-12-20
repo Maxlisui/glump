@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NIX_INSTALLER_VERSION: "2.36.0"
+  CCACHE_MAXSIZE: 500M
+  CCACHE_COMPRESS: "true"
+
+jobs:
+  lint:
+    name: Format and clang-tidy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: NixOS/nix-installer-action@a327cb1833c3e1477682d112e58a40b219d22b78 # v1.1.1
+        with:
+          installer-version: ${{ env.NIX_INSTALLER_VERSION }}
+
+      - name: Check formatting
+        run: nix develop .#acpp --command just format check
+
+      - name: Run clang-tidy
+        run: nix develop .#acpp --command just tidy check debug-acpp-test
+
+  cpu-tests:
+    name: ${{ matrix.shell }} / ${{ matrix.preset }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shell: default
+            preset: debug
+          - shell: default
+            preset: release
+          - shell: clang
+            preset: debug
+          - shell: clang
+            preset: release
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: NixOS/nix-installer-action@a327cb1833c3e1477682d112e58a40b219d22b78 # v1.1.1
+        with:
+          installer-version: ${{ env.NIX_INSTALLER_VERSION }}
+
+      - name: Restore ccache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-${{ matrix.shell }}-${{ matrix.preset }}-${{ hashFiles('flake.lock', 'flake.nix', 'CMakePresets.json') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ matrix.shell }}-${{ matrix.preset }}-
+
+      - name: Test
+        run: nix develop .#${{ matrix.shell }} --command just test ${{ matrix.preset }}
+
+  sycl-tests:
+    name: AdaptiveCpp OMP / ${{ matrix.preset }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [debug, release]
+    env:
+      ACPP_TARGETS: omp
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: NixOS/nix-installer-action@a327cb1833c3e1477682d112e58a40b219d22b78 # v1.1.1
+        with:
+          installer-version: ${{ env.NIX_INSTALLER_VERSION }}
+
+      - name: Restore ccache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-acpp-${{ matrix.preset }}-${{ hashFiles('flake.lock', 'flake.nix', 'CMakePresets.json') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-acpp-${{ matrix.preset }}-
+
+      - name: Test with AdaptiveCpp OMP
+        run: |
+          nix develop .#acpp --command bash -euo pipefail -c '
+            just test ${{ matrix.preset }}-acpp
+            test -x preset-builds/${{ matrix.preset }}-acpp-test/tests/glump_sycl_tests
+            ctest --test-dir preset-builds/${{ matrix.preset }}-acpp-test -N | grep -q SyclExecutorTest
+          '
