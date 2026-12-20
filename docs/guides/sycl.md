@@ -58,6 +58,15 @@ short-lived and do not hold one across kernel submissions.
 
 `view(execution, buffer)` owns a SYCL device accessor valid only inside the
 execution scope and its kernels. Device accessor lifetime rules are preserved.
+Inside a SYCL kernel, `for_each` on a device view is still a serial loop on the
+device; use `parallel_for` when parallelism is intended.
+
+SYCL buffers require a trivially copyable element type and 1–3 dimensions, and
+are value-initialized on creation (zero-initialized for arithmetic types).
+Scoped `copy_from` and `copy_into` operations are asynchronous, so host
+pointers passed to them must remain valid until the scope dependency completes.
+See {doc}`../api/buffers`, {doc}`../api/views`, and {doc}`../api/execution`
+for the detailed SYCL storage and execution behavior.
 
 ## Toolchain notes
 

@@ -2,9 +2,11 @@
 
 # Extending Glump
 
-Glump uses traits-based compile-time dispatch. Public free functions are thin
-forwarding wrappers; backends specialize the relevant traits in namespace
-`glump`.
+Traits-based compile-time dispatch is the extension mechanism. Public free
+functions are thin forwarding wrappers; backends specialize the relevant
+traits in namespace `glump`. The primary templates in
+{doc}`../api/execution` and {doc}`../api/buffers` document the full contracts,
+including parameter and return expectations.
 
 ## Trait families
 
@@ -26,8 +28,8 @@ forwarding wrappers; backends specialize the relevant traits in namespace
   operations (`fill_host`/`fill`, `copy_from_host`/`copy_from`,
   `copy_into_host`/`copy_into`).
 
-The exact trait surface is still evolving; the current built-in implementations
-in `include/glump/data/host.hpp` and `include/glump/data/sycl.hpp` are the
+The exact trait surface is still evolving; the built-in implementations in
+`include/glump/data/host.hpp` and `include/glump/data/sycl.hpp` are the
 reference examples. `glump::detail` is implementation detail and should not be
 used as an extension point.
 

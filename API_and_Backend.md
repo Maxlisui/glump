@@ -15,5 +15,6 @@
 - [ ] Device annotation strategy
   - [ ] Decide whether `GLUMP_HD` is needed for supported compilers or remove it until there is a concrete use.
 - [ ] Extensibility contract
-  - [ ] Document the exact `executor_traits`, `execution_traits`, and `storage_traits` interfaces and access-policy requirements.
+  - [x] Document the exact `executor_traits`, `execution_traits`, and `storage_traits` interfaces and access-policy requirements.
+  - Documented as Doxygen API reference and linked from the extending guide.
   - [ ] Add a custom storage/executor test implemented outside the library to prove that backends can be extended without modifying Glump.
