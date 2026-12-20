@@ -171,6 +171,143 @@ static void host_copy_into_memcpy(benchmark::State &state) {
   set_transfer_bytes(state, state.range(0));
 }
 
+static void host_copy_buffer_glump(benchmark::State &state) {
+  const auto count  = static_cast<std::size_t>(state.range(0));
+  const auto source = make_input(count);
+  const auto input =
+      glump::make_buffer<int, host_storage>(glump::extent<1>{count}, source);
+  auto output = glump::make_buffer<int>(glump::extent<1>{count});
+  for (auto _ : state) {
+    glump::copy(host, output, input);
+    benchmark::ClobberMemory();
+  }
+  set_transfer_bytes(state, state.range(0));
+}
+
+static void host_copy_buffer_vector(benchmark::State &state) {
+  const auto       count  = static_cast<std::size_t>(state.range(0));
+  const auto       source = make_input(count);
+  std::vector<int> destination(count);
+  for (auto _ : state) {
+    std::copy(source.begin(), source.end(), destination.begin());
+    benchmark::ClobberMemory();
+  }
+  set_transfer_bytes(state, state.range(0));
+}
+
+static void host_copy_buffer_memcpy(benchmark::State &state) {
+  const auto        count  = static_cast<std::size_t>(state.range(0));
+  const auto        source = make_input(count);
+  std::vector<int>  destination(count);
+  const std::size_t bytes = count * sizeof(int);
+  for (auto _ : state) {
+    std::memcpy(destination.data(), source.data(), bytes);
+    benchmark::ClobberMemory();
+  }
+  set_transfer_bytes(state, state.range(0));
+}
+
+// Reductions
+
+template <bool Minimum>
+static int
+reduce_glump(const glump::data_buffer<int, 1, host_storage> &buffer) {
+  if constexpr (Minimum) {
+    return glump::min_value(host, buffer);
+  } else {
+    return glump::max_value(host, buffer);
+  }
+}
+
+template <bool Minimum>
+static int reduce_vector(const std::vector<int> &values) {
+  if constexpr (Minimum) {
+    return *std::min_element(values.begin(), values.end());
+  } else {
+    return *std::max_element(values.begin(), values.end());
+  }
+}
+
+template <bool Minimum>
+static int reduce_raw(const int *values, const std::size_t count) {
+  int result = values[0];
+  for (std::size_t index = 1; index < count; ++index) {
+    if constexpr (Minimum) {
+      if (values[index] < result) {
+        result = values[index];
+      }
+    } else {
+      if (result < values[index]) {
+        result = values[index];
+      }
+    }
+  }
+  return result;
+}
+
+template <bool Minimum>
+static void host_reduce_glump_impl(benchmark::State &state) {
+  const auto count  = static_cast<std::size_t>(state.range(0));
+  const auto source = make_input(count);
+  const auto buffer =
+      glump::make_buffer<int, host_storage>(glump::extent<1>{count}, source);
+  for (auto _ : state) {
+    int result = reduce_glump<Minimum>(buffer);
+    benchmark::DoNotOptimize(result);
+    benchmark::ClobberMemory();
+  }
+  set_transfer_bytes(state, state.range(0));
+}
+
+template <bool Minimum>
+static void host_reduce_vector_impl(benchmark::State &state) {
+  const auto count  = static_cast<std::size_t>(state.range(0));
+  const auto values = make_input(count);
+  for (auto _ : state) {
+    int result = reduce_vector<Minimum>(values);
+    benchmark::DoNotOptimize(result);
+    benchmark::ClobberMemory();
+  }
+  set_transfer_bytes(state, state.range(0));
+}
+
+template <bool Minimum>
+static void host_reduce_raw_impl(benchmark::State &state) {
+  const auto count  = static_cast<std::size_t>(state.range(0));
+  const auto values = make_input(count);
+  const int *data   = values.data();
+  for (auto _ : state) {
+    int result = reduce_raw<Minimum>(data, count);
+    benchmark::DoNotOptimize(result);
+    benchmark::ClobberMemory();
+  }
+  set_transfer_bytes(state, state.range(0));
+}
+
+static void host_reduce_min_glump(benchmark::State &state) {
+  host_reduce_glump_impl<true>(state);
+}
+
+static void host_reduce_min_min_element(benchmark::State &state) {
+  host_reduce_vector_impl<true>(state);
+}
+
+static void host_reduce_min_raw(benchmark::State &state) {
+  host_reduce_raw_impl<true>(state);
+}
+
+static void host_reduce_max_glump(benchmark::State &state) {
+  host_reduce_glump_impl<false>(state);
+}
+
+static void host_reduce_max_max_element(benchmark::State &state) {
+  host_reduce_vector_impl<false>(state);
+}
+
+static void host_reduce_max_raw(benchmark::State &state) {
+  host_reduce_raw_impl<false>(state);
+}
+
 // 1D indexing
 
 static void host_index_1d_glump_at(benchmark::State &state) {
@@ -363,6 +500,21 @@ BENCHMARK(host_index_1d_glump_for_each)
     ->Range(1 << 10, 1 << 22);
 BENCHMARK(host_index_1d_vector)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
 BENCHMARK(host_index_1d_raw)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
+
+BENCHMARK(host_copy_buffer_glump)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
+BENCHMARK(host_copy_buffer_vector)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
+BENCHMARK(host_copy_buffer_memcpy)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
+
+BENCHMARK(host_reduce_min_glump)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
+BENCHMARK(host_reduce_min_min_element)
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+BENCHMARK(host_reduce_min_raw)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
+BENCHMARK(host_reduce_max_glump)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
+BENCHMARK(host_reduce_max_max_element)
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+BENCHMARK(host_reduce_max_raw)->RangeMultiplier(8)->Range(1 << 10, 1 << 22);
 
 BENCHMARK(host_index_2d_glump_rc)->RangeMultiplier(4)->Range(16, 1024);
 BENCHMARK(host_index_2d_glump_pos)->RangeMultiplier(4)->Range(16, 1024);

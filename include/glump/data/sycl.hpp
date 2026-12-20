@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -35,6 +36,31 @@ namespace glump {
 struct sycl_storage {};
 
 namespace detail {
+
+template <bool Minimum, typename T> constexpr T reduction_identity() noexcept {
+  if constexpr (Minimum) {
+    if constexpr (std::is_floating_point_v<T>) {
+      return std::numeric_limits<T>::infinity();
+    } else {
+      return std::numeric_limits<T>::max();
+    }
+  } else {
+    if constexpr (std::is_floating_point_v<T>) {
+      return -std::numeric_limits<T>::infinity();
+    } else {
+      return std::numeric_limits<T>::lowest();
+    }
+  }
+}
+
+template <bool Minimum, typename T>
+constexpr T reduction_combine(const T &lhs, const T &rhs) noexcept {
+  if constexpr (Minimum) {
+    return rhs < lhs ? rhs : lhs;
+  } else {
+    return lhs < rhs ? rhs : lhs;
+  }
+}
 
 template <typename T, size_t Dim>
 using sycl_device_accessor_t = std::conditional_t<
@@ -81,6 +107,66 @@ template <typename T, size_t Dim> struct sycl_buffer_storage {
 
   std::unique_ptr<sycl::buffer<T, Dim>> buffer;
 };
+
+template <bool Minimum, typename T, size_t Dim>
+T sycl_reduce_host_value(const data_buffer<T, Dim, sycl_storage> &buffer) {
+  const size_t total = size(buffer);
+  assert(total != 0);
+  if (total == 0) {
+    return T{};
+  }
+  const auto &storage = buffer_access::storage(buffer);
+  using accessor_type = sycl_host_accessor_t<const T, Dim>;
+  const accessor_type accessor(*storage.buffer);
+  const T            *elements = accessor.get_pointer();
+  T                   result   = elements[0];
+  for (size_t index = 1; index < total; ++index) {
+    result = reduction_combine<Minimum>(result, elements[index]);
+  }
+  return result;
+}
+
+template <bool Minimum, typename T, size_t Dim>
+void sycl_reduce_value(sycl::handler                           &handler,
+                       const data_buffer<T, Dim, sycl_storage> &input,
+                       data_buffer<T, 1, sycl_storage>         &result) {
+  static_assert(std::is_arithmetic_v<T>,
+                "SYCL reductions require an arithmetic element type");
+  const size_t total = size(input);
+  assert(total != 0);
+  assert(size(result) == 1);
+  if (total == 0) {
+    return;
+  }
+
+  const auto &input_storage  = buffer_access::storage(input);
+  auto       &result_storage = buffer_access::storage(result);
+  const sycl::accessor<T, Dim, sycl::access::mode::read> input_accessor(
+      *input_storage.buffer, handler);
+  const sycl::accessor<T, 1, sycl::access::mode::read_write> result_accessor(
+      *result_storage.buffer, handler);
+  const auto range    = sycl_range_from_extents(extents(input));
+  const T    identity = reduction_identity<Minimum, T>();
+  const auto properties =
+      sycl::property_list{sycl::property::reduction::initialize_to_identity{}};
+  if constexpr (Minimum) {
+    handler.parallel_for(
+        range,
+        sycl::reduction(
+            result_accessor, identity, sycl::minimum<>{}, properties),
+        [input_accessor](sycl::id<Dim> index, auto &reducer) {
+          reducer.combine(input_accessor[index]);
+        });
+  } else {
+    handler.parallel_for(
+        range,
+        sycl::reduction(
+            result_accessor, identity, sycl::maximum<>{}, properties),
+        [input_accessor](sycl::id<Dim> index, auto &reducer) {
+          reducer.combine(input_accessor[index]);
+        });
+  }
+}
 
 } // namespace detail
 
@@ -472,6 +558,164 @@ template <> struct storage_traits<sycl_storage> {
     using accessor_type = detail::sycl_device_accessor_t<const T, Dim>;
     const accessor_type accessor(*storage.buffer, *execution.handler_);
     execution.handler_->copy(accessor, dst);
+  }
+
+  /**
+   * @brief Copies one SYCL buffer into another synchronously on the host.
+   *
+   * Empty buffers are ignored and copying a buffer onto itself is a no-op.
+   * Otherwise locks both buffers through host accessors, synchronizing with
+   * queued work and blocking conflicting device accesses until the copy
+   * completes.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param destination Buffer receiving the elements.
+   * @param source Source buffer.
+   */
+  template <typename T, size_t Dim>
+  static void copy_host(data_buffer<T, Dim, sycl_storage>       &destination,
+                        const data_buffer<T, Dim, sycl_storage> &source) {
+    if (&destination == &source) {
+      return;
+    }
+    const size_t total = size(destination);
+    assert(total == size(source));
+    if (total == 0) {
+      return;
+    }
+    auto &destination_storage  = detail::buffer_access::storage(destination);
+    const auto &source_storage = detail::buffer_access::storage(source);
+    const sycl::host_accessor<T, Dim, sycl::access::mode::read_write>
+        destination_accessor(*destination_storage.buffer);
+    const sycl::host_accessor<T, Dim, sycl::access::mode::read> source_accessor(
+        *source_storage.buffer);
+    std::copy(source_accessor.get_pointer(),
+              source_accessor.get_pointer() + total,
+              destination_accessor.get_pointer());
+  }
+
+  /**
+   * @brief Records an asynchronous copy between two SYCL buffers.
+   *
+   * Empty buffers are ignored and copying a buffer onto itself is a no-op.
+   * Otherwise records a parallel kernel on the execution handler that writes
+   * the source elements into the destination; completion is tied to the
+   * enclosing command group's event without waiting on the host.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param execution Active SYCL execution handle.
+   * @param destination Buffer receiving the elements.
+   * @param source Source buffer.
+   */
+  template <typename T, size_t Dim>
+  static void copy(execution_sycl                          &execution,
+                   data_buffer<T, Dim, sycl_storage>       &destination,
+                   const data_buffer<T, Dim, sycl_storage> &source) {
+    if (&destination == &source) {
+      return;
+    }
+    const size_t total = size(destination);
+    assert(total == size(source));
+    if (total == 0) {
+      return;
+    }
+    const auto source_view      = make_view(execution, source);
+    const auto destination_view = make_view(execution, destination);
+    parallel_for(execution,
+                 extents(destination),
+                 [source_view, destination_view](const pos<Dim> &index) {
+                   destination_view.at(index) = source_view.at(index);
+                 });
+  }
+
+  /**
+   * @brief Computes the minimum element of a SYCL buffer synchronously.
+   *
+   * Empty buffers are rejected by a Debug assertion. Otherwise the scan runs
+   * through a blocking read-only host accessor, synchronizing with queued work
+   * and blocking conflicting device accesses until the scan finishes.
+   *
+   * @tparam T Element type supporting `operator<`.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Non-empty buffer to reduce.
+   * @return Minimum element value.
+   */
+  template <typename T, size_t Dim>
+  static T min_value_host(const data_buffer<T, Dim, sycl_storage> &buffer) {
+    return detail::sycl_reduce_host_value<true>(buffer);
+  }
+
+  /**
+   * @brief Computes the maximum element of a SYCL buffer synchronously.
+   *
+   * Empty buffers are rejected by a Debug assertion. Otherwise the scan runs
+   * through a blocking read-only host accessor, synchronizing with queued work
+   * and blocking conflicting device accesses until the scan finishes.
+   *
+   * @tparam T Element type supporting `operator<`.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Non-empty buffer to reduce.
+   * @return Maximum element value.
+   */
+  template <typename T, size_t Dim>
+  static T max_value_host(const data_buffer<T, Dim, sycl_storage> &buffer) {
+    return detail::sycl_reduce_host_value<false>(buffer);
+  }
+
+  /**
+   * @brief Records a parallel minimum reduction on the SYCL handler.
+   *
+   * Empty inputs are rejected by a Debug assertion. Otherwise records a single
+   * `sycl::handler::parallel_for` using a SYCL reduction (`sycl::minimum<>`,
+   * initialized to `std::numeric_limits<T>::infinity()` for floating-point
+   * types and `std::numeric_limits<T>::max()` otherwise) that writes the
+   * minimum into the single element of `result`.
+   *
+   * The operation is asynchronous: it never waits for the queue, creates a
+   * temporary buffer, or reads the result back to the host. Wait on the
+   * enclosing dependency and explicitly copy the result out before observing
+   * it.
+   *
+   * @tparam T Arithmetic element type.
+   * @tparam Dim Number of dimensions of the input.
+   * @param execution Active SYCL execution handle.
+   * @param input Non-empty input buffer to reduce.
+   * @param result One-element result buffer.
+   */
+  template <typename T, size_t Dim>
+  static void min_value(execution_sycl                          &execution,
+                        const data_buffer<T, Dim, sycl_storage> &input,
+                        data_buffer<T, 1, sycl_storage>         &result) {
+    detail::sycl_reduce_value<true>(*execution.handler_, input, result);
+  }
+
+  /**
+   * @brief Records a parallel maximum reduction on the SYCL handler.
+   *
+   * Empty inputs are rejected by a Debug assertion. Otherwise records a single
+   * `sycl::handler::parallel_for` using a SYCL reduction (`sycl::maximum<>`,
+   * initialized to `-std::numeric_limits<T>::infinity()` for floating-point
+   * types and `std::numeric_limits<T>::lowest()` otherwise) that writes the
+   * maximum into the single element of `result`.
+   *
+   * The operation is asynchronous: it never waits for the queue, creates a
+   * temporary buffer, or reads the result back to the host. Wait on the
+   * enclosing dependency and explicitly copy the result out before observing
+   * it.
+   *
+   * @tparam T Arithmetic element type.
+   * @tparam Dim Number of dimensions of the input.
+   * @param execution Active SYCL execution handle.
+   * @param input Non-empty input buffer to reduce.
+   * @param result One-element result buffer.
+   */
+  template <typename T, size_t Dim>
+  static void max_value(execution_sycl                          &execution,
+                        const data_buffer<T, Dim, sycl_storage> &input,
+                        data_buffer<T, 1, sycl_storage>         &result) {
+    detail::sycl_reduce_value<false>(*execution.handler_, input, result);
   }
 };
 

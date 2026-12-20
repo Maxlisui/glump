@@ -6,10 +6,13 @@
 
 #include <sycl/sycl.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -151,6 +154,111 @@ TEST_F(SyclExecutorTest, CopyFromAndIntoInExecutionScope) {
   glump::wait(executor);
 
   EXPECT_EQ(output, input);
+}
+
+TEST_F(SyclExecutorTest, HostRangeCopyBufferCopyCloneAndMinValue) {
+  auto buffer = glump::make_buffer<int>(executor, std::array{2, 2});
+  const std::vector<int> input{5, -2, 9, 7};
+  glump::copy_from(host, buffer, input);
+
+  std::vector<int> output(input.size());
+  glump::copy_into(host, std::as_const(buffer), output);
+  EXPECT_EQ(output, input);
+
+  auto target = glump::make_buffer<int>(executor, std::array{2, 2});
+  glump::copy(host, target, std::as_const(buffer));
+  std::fill(output.begin(), output.end(), 0);
+  glump::copy_into(host, std::as_const(target), output);
+  EXPECT_EQ(output, input);
+
+  auto copy = glump::clone(host, std::as_const(buffer));
+  glump::clear(host, buffer);
+  glump::copy_into(host, std::as_const(copy), output);
+  EXPECT_EQ(output, input);
+
+  EXPECT_EQ(glump::min_value(host, std::as_const(copy)), -2);
+}
+
+TEST_F(SyclExecutorTest, ScopedRangeCopyBufferCopyAndMinValue) {
+  auto input  = glump::make_buffer<int>(executor, std::array{2, 2});
+  auto copied = glump::make_buffer<int>(executor, std::array{2, 2});
+  auto result = glump::make_buffer<int>(executor, std::array{1});
+  const std::vector<int> values{5, -2, 9, 7};
+  std::vector<int>       output(values.size());
+
+  glump::execute(executor, [&](auto &execution) {
+    glump::copy_from(execution, input, values);
+  });
+  glump::wait(executor);
+
+  auto dependency = glump::execute(executor, [&](auto &execution) {
+    glump::copy(execution, copied, std::as_const(input));
+  });
+  glump::wait(dependency);
+
+  dependency = glump::execute(executor, [&](auto &execution) {
+    glump::copy_into(execution, std::as_const(copied), output);
+  });
+  glump::wait(dependency);
+  EXPECT_EQ(output, values);
+
+  dependency = glump::execute(executor, [&](auto &execution) {
+    glump::min_value(execution, std::as_const(copied), result);
+  });
+  glump::wait(dependency);
+
+  std::array<int, 1> minimum{};
+  glump::copy_into(host, std::as_const(result), minimum);
+  EXPECT_EQ(minimum[0], -2);
+}
+
+TEST_F(SyclExecutorTest, MinValueFloatingPointInfinity) {
+  auto         input    = glump::make_buffer<double>(executor, std::array{2});
+  auto         result   = glump::make_buffer<double>(executor, std::array{1});
+  const double infinity = std::numeric_limits<double>::infinity();
+  const std::vector<double> values{infinity, infinity};
+  glump::copy_from(host, input, values);
+
+  EXPECT_EQ(glump::min_value(host, std::as_const(input)), infinity);
+
+  auto dependency = glump::execute(executor, [&](auto &execution) {
+    glump::min_value(execution, std::as_const(input), result);
+  });
+  glump::wait(dependency);
+
+  EXPECT_EQ(glump::min_value(host, std::as_const(result)), infinity);
+}
+
+TEST_F(SyclExecutorTest, MaxValue) {
+  auto input  = glump::make_buffer<int>(executor, std::array{2, 2});
+  auto result = glump::make_buffer<int>(executor, std::array{1});
+  const std::vector<int> values{5, -2, 9, 7};
+  glump::copy_from(host, input, values);
+
+  EXPECT_EQ(glump::max_value(host, std::as_const(input)), 9);
+
+  auto dependency = glump::execute(executor, [&](auto &execution) {
+    glump::max_value(execution, std::as_const(input), result);
+  });
+  glump::wait(dependency);
+  EXPECT_EQ(glump::max_value(host, std::as_const(result)), 9);
+}
+
+TEST_F(SyclExecutorTest, MaxValueFloatingPointNegativeInfinity) {
+  auto         input  = glump::make_buffer<double>(executor, std::array{2});
+  auto         result = glump::make_buffer<double>(executor, std::array{1});
+  const double negative_infinity = -std::numeric_limits<double>::infinity();
+  const std::vector<double> values{negative_infinity, negative_infinity};
+  glump::copy_from(host, input, values);
+
+  EXPECT_EQ(glump::max_value(host, std::as_const(input)), negative_infinity);
+
+  auto dependency = glump::execute(executor, [&](auto &execution) {
+    glump::max_value(execution, std::as_const(input), result);
+  });
+  glump::wait(dependency);
+
+  EXPECT_EQ(glump::max_value(host, std::as_const(result)), negative_infinity);
 }
 
 TEST_F(SyclExecutorTest, MoveOnlyBuffer) {

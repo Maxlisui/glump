@@ -24,9 +24,13 @@ including parameter and return expectations.
   - static `wait(Dependency&)`
 - `storage_traits<Storage>` — storage policy behavior and views. The built-in
   specializations provide `storage_type<T, Dim>`, creation (`make`,
-  `make_for`), view factories (`make_host_view`, `make_view`), and host/scope
+  `make_for`), view factories (`make_host_view`, `make_view`), host/scope
   operations (`fill_host`/`fill`, `copy_from_host`/`copy_from`,
-  `copy_into_host`/`copy_into`).
+  `copy_into_host`/`copy_into`), buffer-to-buffer copying (`copy_host`/`copy`),
+  and reductions (`min_value_host`/`min_value` and
+  `max_value_host`/`max_value`). The scoped reduction hooks receive a mutable
+  one-element result buffer and must record or perform the reduction without
+  hiding host synchronization.
 
 The exact trait surface is still evolving; the built-in implementations in
 `include/glump/data/host.hpp` and `include/glump/data/sycl.hpp` are the

@@ -2,12 +2,15 @@
 
 ## Core API and backend coverage
 
-- [ ] Remaining data operations
-  - [ ] Device reductions / `min_value`, with an explicit algorithm design that does not hide blocking synchronization.
-  - [ ] Buffer-to-buffer copy or clone (`get_copy` equivalent).
-  - [ ] Convenience copy overloads for contiguous ranges (`std::vector`, etc.); currently only raw pointers are supported.
+- [x] Remaining data operations
+  - [x] Device reductions / `min_value`, with an explicit algorithm design that does not hide blocking synchronization.
+  - [x] Add `max_value` alongside `min_value`.
+  - [ ] Expose more reductions beyond `min_value`/`max_value`: design a generic reduction API/trait (binary combiner and identity) and add operations such as sum, product, and boolean all/any reductions.
+  - [x] Buffer-to-buffer copy or clone (`get_copy` equivalent).
+  - [x] Convenience copy overloads for contiguous ranges (`std::vector`, etc.); currently only raw pointers are supported.
 - [ ] USM and `ptr_view`
   - [ ] USM storage policies with distinct host/shared/device capabilities.
+  - [x] Use SYCL's built-in `sycl::reduction` for `min_value`/`max_value`. AdaptiveCpp 25.10 can crash in its accelerated-CPU `SubCfgFormationPass` on reduction kernels, so the Nix dev shell and CI use `ACPP_TARGETS=omp.library-only`; override `ACPP_TARGETS=omp` on toolchains without that issue. Also validate the built-in path with DPC++.
   - [ ] `ptr_view` built on the existing layout and access-policy machinery.
 - [ ] DPC++ validation
   - [ ] Compile and test the existing CMake DPC++ branch.

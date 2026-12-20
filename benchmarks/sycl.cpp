@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -221,6 +222,117 @@ static void run_transform(benchmark::State         &state,
                           state.iterations());
 }
 
+template <bool Minimum, implementation Impl, timing_mode Mode>
+static void run_reduce_1d(benchmark::State &state) {
+  const auto count    = static_cast<std::size_t>(state.range(0));
+  const auto input    = make_input(count);
+  int        expected = input[0];
+  for (std::size_t index = 1; index < count; ++index) {
+    if constexpr (Minimum) {
+      if (input[index] < expected) {
+        expected = input[index];
+      }
+    } else {
+      if (expected < input[index]) {
+        expected = input[index];
+      }
+    }
+  }
+
+  auto runtime = make_runtime();
+
+  if constexpr (Impl == implementation::raw) {
+    const auto           range = sycl::range<1>{count};
+    sycl::buffer<int, 1> input_buffer{range};
+    sycl::buffer<int, 1> result_buffer{sycl::range<1>{1}};
+    {
+      const sycl::host_accessor<int, 1, sycl::access::mode::read_write>
+          accessor(input_buffer);
+      std::copy(input.begin(), input.end(), accessor.get_pointer());
+    }
+
+    auto submit = [&]() -> sycl::event {
+      return runtime.queue.submit([&](sycl::handler &handler) {
+        const sycl::accessor<int, 1, sycl::access::mode::read> input_accessor(
+            input_buffer, handler);
+        const sycl::accessor<int, 1, sycl::access::mode::read_write>
+                   result_accessor(result_buffer, handler);
+        const auto properties = sycl::property_list{
+            sycl::property::reduction::initialize_to_identity{}};
+        if constexpr (Minimum) {
+          auto reduction = sycl::reduction(result_accessor,
+                                           std::numeric_limits<int>::max(),
+                                           sycl::minimum<>{},
+                                           properties);
+          handler.parallel_for(
+              range,
+              reduction,
+              [input_accessor](sycl::id<1> index, auto &reducer) {
+                reducer.combine(input_accessor[index]);
+              });
+        } else {
+          auto reduction = sycl::reduction(result_accessor,
+                                           std::numeric_limits<int>::lowest(),
+                                           sycl::maximum<>{},
+                                           properties);
+          handler.parallel_for(
+              range,
+              reduction,
+              [input_accessor](sycl::id<1> index, auto &reducer) {
+                reducer.combine(input_accessor[index]);
+              });
+        }
+      });
+    };
+
+    submit().wait_and_throw();
+    int actual{};
+    {
+      const sycl::host_accessor<int, 1, sycl::access::mode::read> accessor(
+          result_buffer);
+      actual = accessor[0];
+    }
+    if (actual != expected) {
+      state.SkipWithError("raw SYCL reduction produced an incorrect result");
+      return;
+    }
+
+    measure<Mode>(state, runtime, submit);
+  } else {
+    glump::executor_sycl executor{runtime.queue};
+    auto                 input_buffer =
+        glump::make_buffer<int>(executor, glump::extent<1>{count});
+    glump::copy_from(glump::host, input_buffer, input);
+    auto result_buffer = glump::make_buffer<int>(executor, glump::extent<1>{1});
+
+    auto submit = [&]() -> sycl::event {
+      return glump::execute(executor, [&](auto &execution) {
+        if constexpr (Minimum) {
+          glump::min_value(
+              execution, std::as_const(input_buffer), result_buffer);
+        } else {
+          glump::max_value(
+              execution, std::as_const(input_buffer), result_buffer);
+        }
+      });
+    };
+
+    submit().wait_and_throw();
+    int actual{};
+    glump::copy_into(glump::host, std::as_const(result_buffer), &actual);
+    if (actual != expected) {
+      state.SkipWithError("Glump SYCL reduction produced an incorrect result");
+      return;
+    }
+
+    measure<Mode>(state, runtime, submit);
+  }
+
+  state.SetBytesProcessed(static_cast<int64_t>(count) *
+                          static_cast<int64_t>(sizeof(int)) *
+                          state.iterations());
+}
+
 // 1D fill wrappers
 
 static void sycl_fill_1d_glump_e2e(benchmark::State &state) {
@@ -263,6 +375,40 @@ static void sycl_transform_1d_raw_kernel(benchmark::State &state) {
   const auto count = static_cast<std::size_t>(state.range(0));
   run_transform<1, implementation::raw, timing_mode::kernel_only>(
       state, glump::extent<1>{count}, count);
+}
+
+// 1D reduction wrappers
+
+static void sycl_reduce_min_1d_glump_e2e(benchmark::State &state) {
+  run_reduce_1d<true, implementation::glump, timing_mode::end_to_end>(state);
+}
+
+static void sycl_reduce_min_1d_raw_e2e(benchmark::State &state) {
+  run_reduce_1d<true, implementation::raw, timing_mode::end_to_end>(state);
+}
+
+static void sycl_reduce_min_1d_glump_kernel(benchmark::State &state) {
+  run_reduce_1d<true, implementation::glump, timing_mode::kernel_only>(state);
+}
+
+static void sycl_reduce_min_1d_raw_kernel(benchmark::State &state) {
+  run_reduce_1d<true, implementation::raw, timing_mode::kernel_only>(state);
+}
+
+static void sycl_reduce_max_1d_glump_e2e(benchmark::State &state) {
+  run_reduce_1d<false, implementation::glump, timing_mode::end_to_end>(state);
+}
+
+static void sycl_reduce_max_1d_raw_e2e(benchmark::State &state) {
+  run_reduce_1d<false, implementation::raw, timing_mode::end_to_end>(state);
+}
+
+static void sycl_reduce_max_1d_glump_kernel(benchmark::State &state) {
+  run_reduce_1d<false, implementation::glump, timing_mode::kernel_only>(state);
+}
+
+static void sycl_reduce_max_1d_raw_kernel(benchmark::State &state) {
+  run_reduce_1d<false, implementation::raw, timing_mode::kernel_only>(state);
 }
 
 // 2D transform wrappers
@@ -325,6 +471,40 @@ BENCHMARK(sycl_transform_1d_glump_kernel)
     ->RangeMultiplier(8)
     ->Range(1 << 10, 1 << 22);
 BENCHMARK(sycl_transform_1d_raw_kernel)
+    ->UseManualTime()
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+
+BENCHMARK(sycl_reduce_min_1d_glump_e2e)
+    ->UseRealTime()
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+BENCHMARK(sycl_reduce_min_1d_raw_e2e)
+    ->UseRealTime()
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+BENCHMARK(sycl_reduce_min_1d_glump_kernel)
+    ->UseManualTime()
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+BENCHMARK(sycl_reduce_min_1d_raw_kernel)
+    ->UseManualTime()
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+
+BENCHMARK(sycl_reduce_max_1d_glump_e2e)
+    ->UseRealTime()
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+BENCHMARK(sycl_reduce_max_1d_raw_e2e)
+    ->UseRealTime()
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+BENCHMARK(sycl_reduce_max_1d_glump_kernel)
+    ->UseManualTime()
+    ->RangeMultiplier(8)
+    ->Range(1 << 10, 1 << 22);
+BENCHMARK(sycl_reduce_max_1d_raw_kernel)
     ->UseManualTime()
     ->RangeMultiplier(8)
     ->Range(1 << 10, 1 << 22);

@@ -45,6 +45,8 @@ HOST_VARIANTS = {
     "vector": "std::vector",
     "raw": "raw pointer",
     "memcpy": "memcpy",
+    "min_element": "std::min_element",
+    "max_element": "std::max_element",
     "glump_at": "Glump at(i)",
     "glump_for_each": "Glump for_each",
     "glump_rc": "Glump at(row, col)",
@@ -55,6 +57,9 @@ HOST_TITLES = {
     "fill": "Host fill",
     "copy_from": "Host copy_from",
     "copy_into": "Host copy_into",
+    "copy_buffer": "Host buffer-to-buffer copy",
+    "reduce_min": "Host min_value reduction",
+    "reduce_max": "Host max_value reduction",
     "index_1d": "Host 1D indexing",
     "index_2d": "Host 2D indexing",
 }
@@ -72,6 +77,8 @@ SYCL_TITLES = {
     "fill_1d": "SYCL 1D fill",
     "transform_1d": "SYCL 1D transform",
     "transform_2d": "SYCL 2D transform",
+    "reduce_min_1d": "SYCL 1D min_value reduction",
+    "reduce_max_1d": "SYCL 1D max_value reduction",
 }
 
 
@@ -234,7 +241,8 @@ def classify_benchmark(run_name: str) -> BenchmarkClass:
     base, argument = split_benchmark_name(run_name)
 
     host_match = re.match(
-        r"^host_(construct|fill|copy_from|copy_into|index_1d|index_2d)_(.+)$",
+        r"^host_(construct|fill|copy_from|copy_into|copy_buffer|reduce_min|"
+        r"reduce_max|index_1d|index_2d)_(.+)$",
         base,
     )
     if host_match:
@@ -286,9 +294,30 @@ def classify_benchmark(run_name: str) -> BenchmarkClass:
             size=size,
         )
 
+    cpu_reduce_match = re.match(
+        r"^cpu_reduce_(min|max)_(glump|direct)$", base
+    )
+    if cpu_reduce_match:
+        operation = cpu_reduce_match.group(1)
+        variant = cpu_reduce_match.group(2)
+        label = (
+            f"Glump {operation}_value"
+            if variant == "glump"
+            else "direct loop"
+        )
+        return BenchmarkClass(
+            group_key=f"cpu_reduce_{operation}",
+            group_title=f"CPU {operation}_value reduction",
+            group_note="Lower is better.",
+            backend="CPU",
+            variant=variant,
+            variant_label=label,
+            size=argument,
+        )
+
     sycl_match = re.match(
-        r"^sycl_(fill_1d|transform_1d|transform_2d)_"
-        r"(glump|raw)_(e2e|kernel)$",
+        r"^sycl_(fill_1d|transform_1d|transform_2d|reduce_min_1d|"
+        r"reduce_max_1d)_(glump|raw)_(e2e|kernel)$",
         base,
     )
     if sycl_match:

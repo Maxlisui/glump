@@ -76,10 +76,11 @@
           ];
 
           shellHook = ''
-            # Use the CPU/OpenMP backend by default. Override ACPP_TARGETS
-            # before entering the shell to select another compilation flow
-            # (for example "generic").
-            export ACPP_TARGETS="''${ACPP_TARGETS:-omp}"
+            # Use the OpenMP library-only flavor by default. AdaptiveCpp 25.10
+            # can crash in its accelerated-CPU SubCfgFormationPass on reduction
+            # kernels. Override ACPP_TARGETS before entering the shell to select
+            # another flavor or compilation flow (for example "omp" or "generic").
+            export ACPP_TARGETS="''${ACPP_TARGETS:-omp.library-only}"
 
             echo "Glump dev shell — $(acpp --acpp-version | sed -n '2p' | sed 's/^ *//')"
             echo "Configure:  cmake --preset debug"

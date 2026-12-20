@@ -87,7 +87,7 @@ jobs:
       matrix:
         preset: [debug, release]
     env:
-      ACPP_TARGETS: omp
+      ACPP_TARGETS: omp.library-only
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - name: Check out repository
