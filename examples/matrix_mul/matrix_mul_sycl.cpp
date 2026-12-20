@@ -9,19 +9,17 @@
 #include <utility>
 #include <vector>
 
-namespace {
-
 constexpr std::size_t matrix_size = 32;
 
-int initial_a(const std::size_t row, const std::size_t col) {
+static int initial_a(const std::size_t row, const std::size_t col) {
   return static_cast<int>((row + col) % 7) - 3;
 }
 
-int initial_b(const std::size_t row, const std::size_t col) {
-  return static_cast<int>((row * 3 + col) % 5) - 2;
+static int initial_b(const std::size_t row, const std::size_t col) {
+  return static_cast<int>(((row * 3) + col) % 5) - 2;
 }
 
-int expected_result(const std::size_t row, const std::size_t col) {
+static int expected_result(const std::size_t row, const std::size_t col) {
   int sum = 0;
   for (std::size_t k = 0; k < matrix_size; ++k) {
     sum += initial_a(row, k) * initial_b(k, col);
@@ -29,12 +27,10 @@ int expected_result(const std::size_t row, const std::size_t col) {
   return sum;
 }
 
-} // namespace
-
 int main() {
   const glump::extent<2> extents{matrix_size, matrix_size};
 
-  sycl::queue          queue;
+  const sycl::queue    queue;
   glump::executor_sycl executor{queue};
   auto                 a = glump::make_buffer<int>(executor, extents);
   auto                 b = glump::make_buffer<int>(executor, extents);
@@ -44,7 +40,7 @@ int main() {
   std::vector<int> b_data(matrix_size * matrix_size);
   for (std::size_t row = 0; row < matrix_size; ++row) {
     for (std::size_t col = 0; col < matrix_size; ++col) {
-      const std::size_t flat = row * matrix_size + col;
+      const std::size_t flat = (row * matrix_size) + col;
       a_data[flat]           = initial_a(row, col);
       b_data[flat]           = initial_b(row, col);
     }
@@ -77,7 +73,8 @@ int main() {
 
   for (std::size_t row = 0; row < matrix_size; ++row) {
     for (std::size_t col = 0; col < matrix_size; ++col) {
-      if (result_data[row * matrix_size + col] != expected_result(row, col)) {
+      const std::size_t flat = (row * matrix_size) + col;
+      if (result_data[flat] != expected_result(row, col)) {
         std::cerr << "SYCL matrix multiplication mismatch at (" << row << ", "
                   << col << ")\n";
         return 1;

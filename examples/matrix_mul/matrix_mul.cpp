@@ -6,27 +6,23 @@
 #include <iostream>
 #include <utility>
 
-namespace {
-
 constexpr std::size_t matrix_size = 32;
 
-int initial_a(const std::size_t row, const std::size_t col) {
+static int initial_a(const std::size_t row, const std::size_t col) {
   return static_cast<int>((row + col) % 7) - 3;
 }
 
-int initial_b(const std::size_t row, const std::size_t col) {
-  return static_cast<int>((row * 3 + col) % 5) - 2;
+static int initial_b(const std::size_t row, const std::size_t col) {
+  return static_cast<int>(((row * 3) + col) % 5) - 2;
 }
 
-int expected_result(const std::size_t row, const std::size_t col) {
+static int expected_result(const std::size_t row, const std::size_t col) {
   int sum = 0;
   for (std::size_t k = 0; k < matrix_size; ++k) {
     sum += initial_a(row, k) * initial_b(k, col);
   }
   return sum;
 }
-
-} // namespace
 
 int main() {
   const glump::extent<2> extents{matrix_size, matrix_size};
