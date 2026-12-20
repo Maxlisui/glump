@@ -13,16 +13,57 @@
 
 namespace glump {
 
-/** @ingroup glump_buffers */
+/**
+ * @ingroup glump_buffers
+ * @brief Tag type selecting host storage backed by `std::vector<T>`.
+ *
+ * @ref glump::storage_traits<host_storage> stores elements in a
+ * `std::vector<T>` sized to the product of the extents. Host buffers are
+ * allocated immediately, support all dimensions, and can be viewed from
+ * @ref glump::host, @ref glump::execution_cpu, or directly with
+ * @ref glump::host_view. This is the default storage policy of
+ * @ref glump::data_buffer and @ref glump::make_buffer.
+ *
+ * @see glump::data_buffer, glump::host_buffer, glump::host_view
+ */
 struct host_storage {};
 
+/**
+ * @ingroup glump_views
+ * @brief Host access policy holding a raw pointer.
+ *
+ * Used as the access policy of host views created by
+ * @ref glump::host_view and @ref glump::view for host storage. The policy is
+ * non-owning and accesses `pointer[flat]`, ignoring the multidimensional
+ * position because host storage is contiguous in row-major order.
+ *
+ * @tparam T Element type; const-qualified for read-only views.
+ * @tparam Dim Number of dimensions.
+ */
 template <typename T, size_t Dim> class host_pointer_access {
 public:
+  /// Reference type returned by @ref get; `T &` (or `const U &` when `T` is
+  /// const).
   using reference = T &;
 
+  /**
+   * @brief Wraps a pointer to the first element.
+   *
+   * @param pointer Non-owning pointer to contiguous storage. It must remain
+   *                valid while the view is used.
+   */
   explicit host_pointer_access(T *pointer) noexcept : pointer_(pointer) {
   }
 
+  /**
+   * @brief Returns a reference to an element by flat offset.
+   *
+   * @param flat Row-major element offset within the viewed storage.
+   * @return Reference to `pointer_[flat]`.
+   *
+   * The multidimensional position accepted by @ref get is ignored by this
+   * policy; host storage is contiguous and addressed by `flat` alone.
+   */
   [[nodiscard]] reference get(size_t flat,
                               const pos<Dim> & /*unused*/) const noexcept {
     return pointer_[flat];
@@ -32,9 +73,36 @@ private:
   T *pointer_;
 };
 
+/**
+ * @ingroup glump_buffers
+ * @brief Storage traits implementation for @ref glump::host_storage.
+ *
+ * Stores elements in a contiguous `std::vector<T>` and implements view
+ * creation and operations synchronously on the host. It is the reference
+ * implementation of the @ref glump::storage_traits contract: host views hold a
+ * @ref glump::host_pointer_access, scoped views over
+ * @ref glump::execution_cpu are host views, and all host and scoped operations
+ * execute immediately on the calling thread.
+ */
 template <> struct storage_traits<host_storage> {
+  /// Backing container type for host storage.
   template <typename T, size_t Dim> using storage_type = std::vector<T>;
 
+  /**
+   * @brief Allocates host storage for an extent.
+   *
+   * With no extra arguments, creates a `std::vector<T>` of
+   * `flat_size(extents)` value-initialized elements. Additional arguments are
+   * forwarded to the `std::vector<T>` constructor and the resulting size must
+   * equal `flat_size(extents)` (checked with an assertion).
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @tparam Args Vector constructor argument types.
+   * @param extents Shape of the buffer.
+   * @param args Optional `std::vector<T>` constructor arguments.
+   * @return Allocated vector with `flat_size(extents)` elements.
+   */
   template <typename T, size_t Dim, typename... Args>
   static storage_type<T, Dim> make(const extent<Dim> &extents, Args &&...args) {
     if constexpr (sizeof...(Args) == 0) {
@@ -46,12 +114,33 @@ template <> struct storage_traits<host_storage> {
     }
   }
 
+  /**
+   * @brief Allocates host storage, ignoring the executor.
+   *
+   * Host allocation needs no executor state; forwards directly to @ref make.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @tparam Executor Executor type (unused).
+   * @tparam Args Vector constructor argument types.
+   * @param extents Shape of the buffer.
+   * @param args Optional `std::vector<T>` constructor arguments.
+   * @return Allocated vector with `flat_size(extents)` elements.
+   */
   template <typename T, size_t Dim, typename Executor, typename... Args>
   static storage_type<T, Dim>
   make_for(Executor & /*unused*/, const extent<Dim> &extents, Args &&...args) {
     return make<T, Dim>(extents, std::forward<Args>(args)...);
   }
 
+  /**
+   * @brief Creates a mutable host view over a buffer's vector storage.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Buffer whose storage is viewed.
+   * @return View holding the vector's data pointer.
+   */
   template <typename T, size_t Dim>
   static data_view<T, Dim, host_pointer_access<T, Dim>>
   make_host_view(data_buffer<T, Dim, host_storage> &buffer) {
@@ -62,6 +151,14 @@ template <> struct storage_traits<host_storage> {
     };
   }
 
+  /**
+   * @brief Creates a read-only host view over a const buffer's storage.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Const buffer whose storage is viewed.
+   * @return Read-only view holding a const data pointer.
+   */
   template <typename T, size_t Dim>
   static data_view<const T, Dim, host_pointer_access<const T, Dim>>
   make_host_view(const data_buffer<T, Dim, host_storage> &buffer) {
@@ -72,6 +169,17 @@ template <> struct storage_traits<host_storage> {
     };
   }
 
+  /**
+   * @brief Creates a mutable view for a CPU execution scope.
+   *
+   * Host storage requires no scope-specific accessor, so this is equivalent to
+   * @ref make_host_view.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Buffer whose storage is viewed.
+   * @return Mutable host view.
+   */
   template <typename T, size_t Dim>
   static data_view<T, Dim, host_pointer_access<T, Dim>>
   make_view(execution_cpu & /*unused*/,
@@ -79,6 +187,16 @@ template <> struct storage_traits<host_storage> {
     return make_host_view(buffer);
   }
 
+  /**
+   * @brief Creates a read-only view for a CPU execution scope.
+   *
+   * Equivalent to the const @ref make_host_view overload.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Const buffer whose storage is viewed.
+   * @return Read-only host view.
+   */
   template <typename T, size_t Dim>
   static data_view<const T, Dim, host_pointer_access<const T, Dim>>
   make_view(execution_cpu & /*unused*/,
@@ -86,6 +204,14 @@ template <> struct storage_traits<host_storage> {
     return make_host_view(buffer);
   }
 
+  /**
+   * @brief Fills host storage synchronously using `std::fill`.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Buffer to fill.
+   * @param value Value assigned to all elements.
+   */
   template <typename T, size_t Dim>
   static void fill_host(data_buffer<T, Dim, host_storage> &buffer,
                         const T                           &value) {
@@ -93,6 +219,16 @@ template <> struct storage_traits<host_storage> {
     std::fill(storage.begin(), storage.end(), value);
   }
 
+  /**
+   * @brief Fills host storage inside a CPU execution scope.
+   *
+   * CPU execution is synchronous, so this forwards to @ref fill_host.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Buffer to fill.
+   * @param value Value assigned to all elements.
+   */
   template <typename T, size_t Dim>
   static void fill(execution_cpu & /*unused*/,
                    data_buffer<T, Dim, host_storage> &buffer,
@@ -100,6 +236,17 @@ template <> struct storage_traits<host_storage> {
     fill_host(buffer, value);
   }
 
+  /**
+   * @brief Copies from host memory into host storage.
+   *
+   * Copies `storage.size()` elements from `src` with `std::copy`. A null `src`
+   * is allowed only when the buffer is empty; Debug builds assert this.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Destination buffer.
+   * @param src Source pointer to `size(buffer)` contiguous elements.
+   */
   template <typename T, size_t Dim>
   static void copy_from_host(data_buffer<T, Dim, host_storage> &buffer,
                              const T                           *src) {
@@ -111,6 +258,16 @@ template <> struct storage_traits<host_storage> {
     }
   }
 
+  /**
+   * @brief Copies from host memory inside a CPU execution scope.
+   *
+   * Forwards to @ref copy_from_host.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Destination buffer.
+   * @param src Source host pointer.
+   */
   template <typename T, size_t Dim>
   static void copy_from(execution_cpu & /*unused*/,
                         data_buffer<T, Dim, host_storage> &buffer,
@@ -118,6 +275,17 @@ template <> struct storage_traits<host_storage> {
     copy_from_host(buffer, src);
   }
 
+  /**
+   * @brief Copies host storage into host memory.
+   *
+   * Copies `storage.size()` elements to `dst` with `std::copy`. A null `dst` is
+   * allowed only when the buffer is empty; Debug builds assert this.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Source buffer.
+   * @param dst Destination pointer for `size(buffer)` elements.
+   */
   template <typename T, size_t Dim>
   static void copy_into_host(const data_buffer<T, Dim, host_storage> &buffer,
                              T                                       *dst) {
@@ -129,6 +297,16 @@ template <> struct storage_traits<host_storage> {
     }
   }
 
+  /**
+   * @brief Copies host storage into host memory inside a CPU scope.
+   *
+   * Forwards to @ref copy_into_host.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   * @param buffer Source buffer.
+   * @param dst Destination host pointer.
+   */
   template <typename T, size_t Dim>
   static void copy_into(execution_cpu & /*unused*/,
                         const data_buffer<T, Dim, host_storage> &buffer,

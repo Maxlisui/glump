@@ -59,6 +59,15 @@ An execution handle is only valid inside its callback (and, for SYCL, inside
 the corresponding command group). Executors themselves are not accepted as
 data-operation tokens.
 
+`glump::wait(dependency)` waits for one submission; `glump::wait(executor)`
+waits for all queued work. For SYCL, both wait paths use `wait_and_throw()`,
+so asynchronous errors are reported when waiting. Because scoped operations
+such as `copy_from`/`copy_into` may be asynchronous, host buffers passed to
+them must stay valid until the dependency completes.
+
+See {doc}`../api/execution` for the full reference, including the
+`executor_traits`, `execution_traits`, and `dependency_traits` contracts.
+
 ## Work inside a scope
 
 The scoped work API is:
@@ -67,4 +76,7 @@ The scoped work API is:
 - `glump::parallel_for(execution, extents, kernel)`
 
 The kernel receives a `const glump::pos<Dim> &` index. Use `glump::extents(buffer)`
-or pass a `std::array`/`glump::extent` explicitly.
+or pass a `std::array`/`glump::extent` explicitly. The CPU backend runs
+`parallel_for` serially in row-major order; the SYCL backend records a
+parallel kernel and supports dimensions 1–3. An extent with zero total
+elements records no SYCL kernel.

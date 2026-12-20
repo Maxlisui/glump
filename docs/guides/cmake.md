@@ -4,6 +4,27 @@
 
 ## As a dependency
 
+### With FetchContent
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+  glump
+  GIT_REPOSITORY https://github.com/Maxlisui/glump.git
+  GIT_TAG main
+)
+FetchContent_MakeAvailable(glump)
+
+target_link_libraries(app PRIVATE glump::glump)
+# or, for SYCL-enabled translation units:
+target_link_libraries(app PRIVATE glump::sycl)
+```
+
+`main` tracks development; pin a release tag or commit for reproducible builds
+once available.
+
+### Installed package
+
 An installed Glump package is consumed with:
 
 ```cmake
@@ -14,7 +35,7 @@ target_link_libraries(app PRIVATE glump::glump)
 target_link_libraries(app PRIVATE glump::sycl)
 ```
 
-For an in-tree dependency:
+### In-tree dependency
 
 ```cmake
 add_subdirectory(path/to/glump)
