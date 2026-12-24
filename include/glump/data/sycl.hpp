@@ -132,7 +132,9 @@ void sycl_reduce_value(sycl::handler                           &handler,
                        data_buffer<T, 1, sycl_storage>         &result) {
   static_assert(std::is_arithmetic_v<T>,
                 "SYCL reductions require an arithmetic element type");
+
   const size_t total = size(input);
+
   assert(total != 0);
   assert(size(result) == 1);
   if (total == 0) {
@@ -141,30 +143,33 @@ void sycl_reduce_value(sycl::handler                           &handler,
 
   const auto &input_storage  = buffer_access::storage(input);
   auto       &result_storage = buffer_access::storage(result);
-  const sycl::accessor<T, Dim, sycl::access::mode::read> input_accessor(
-      *input_storage.buffer, handler);
-  const sycl::accessor<T, 1, sycl::access::mode::read_write> result_accessor(
-      *result_storage.buffer, handler);
+
+  using input_accessor_type = sycl::accessor<T, Dim, sycl::access::mode::read>;
+  using result_accessor_type =
+      sycl::accessor<T, 1, sycl::access::mode::read_write>;
+
+  const input_accessor_type  input_accessor(*input_storage.buffer, handler);
+  const result_accessor_type result_accessor(*result_storage.buffer, handler);
+
   const auto range    = sycl_range_from_extents(extents(input));
   const T    identity = reduction_identity<Minimum, T>();
   const auto properties =
       sycl::property_list{sycl::property::reduction::initialize_to_identity{}};
+
   if constexpr (Minimum) {
-    handler.parallel_for(
-        range,
-        sycl::reduction(
-            result_accessor, identity, sycl::minimum<>{}, properties),
-        [input_accessor](sycl::id<Dim> index, auto &reducer) {
-          reducer.combine(input_accessor[index]);
-        });
+    const auto reduction = sycl::reduction(
+        result_accessor, identity, sycl::minimum<>{}, properties);
+
+    handler.parallel_for(range, reduction, [=](auto index, auto &reducer) {
+      reducer.combine(input_accessor[index]);
+    });
   } else {
-    handler.parallel_for(
-        range,
-        sycl::reduction(
-            result_accessor, identity, sycl::maximum<>{}, properties),
-        [input_accessor](sycl::id<Dim> index, auto &reducer) {
-          reducer.combine(input_accessor[index]);
-        });
+    const auto reduction = sycl::reduction(
+        result_accessor, identity, sycl::maximum<>{}, properties);
+
+    handler.parallel_for(range, reduction, [=](auto index, auto &reducer) {
+      reducer.combine(input_accessor[index]);
+    });
   }
 }
 
@@ -238,9 +243,35 @@ private:
  * runtime's default context selection.
  */
 template <> struct storage_traits<sycl_storage> {
+private:
+  template <typename T, size_t Dim, typename Accessor>
+  using accessor_view_type =
+      data_view<T, Dim, sycl_accessor_access<T, Dim, Accessor>>;
+
+public:
   /// Owning storage type wrapping a `sycl::buffer<T, Dim>`.
   template <typename T, size_t Dim>
   using storage_type = detail::sycl_buffer_storage<T, Dim>;
+
+  /**
+   * @brief Convenience alias for a host view.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   */
+  template <typename T, size_t Dim>
+  using host_view_type =
+      accessor_view_type<T, Dim, detail::sycl_host_accessor_t<T, Dim>>;
+
+  /**
+   * @brief Convenience alias for a device view.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   */
+  template <typename T, size_t Dim>
+  using device_view_type =
+      accessor_view_type<T, Dim, detail::sycl_device_accessor_t<T, Dim>>;
 
   /**
    * @brief Allocates and value-initializes a SYCL buffer.
@@ -292,13 +323,12 @@ template <> struct storage_traits<sycl_storage> {
    * @return Host view owning a read-write `sycl::host_accessor`.
    */
   template <typename T, size_t Dim>
-  static data_view<
-      T,
-      Dim,
-      sycl_accessor_access<T, Dim, detail::sycl_host_accessor_t<T, Dim>>>
+  static host_view_type<T, Dim>
   make_host_view(data_buffer<T, Dim, sycl_storage> &buffer) {
-    auto &storage       = detail::buffer_access::storage(buffer);
     using accessor_type = detail::sycl_host_accessor_t<T, Dim>;
+
+    auto &storage = detail::buffer_access::storage(buffer);
+
     accessor_type accessor(*storage.buffer);
     return {
         detail::buffer_access::extents(buffer),
@@ -318,15 +348,12 @@ template <> struct storage_traits<sycl_storage> {
    * @return Read-only host view owning a read-only `sycl::host_accessor`.
    */
   template <typename T, size_t Dim>
-  static data_view<
-      const T,
-      Dim,
-      sycl_accessor_access<const T,
-                           Dim,
-                           detail::sycl_host_accessor_t<const T, Dim>>>
+  static host_view_type<const T, Dim>
   make_host_view(const data_buffer<T, Dim, sycl_storage> &buffer) {
-    const auto &storage = detail::buffer_access::storage(buffer);
     using accessor_type = detail::sycl_host_accessor_t<const T, Dim>;
+
+    const auto &storage = detail::buffer_access::storage(buffer);
+
     accessor_type accessor(*storage.buffer);
     return {
         detail::buffer_access::extents(buffer),
@@ -348,14 +375,13 @@ template <> struct storage_traits<sycl_storage> {
    * @return Mutable device view owning a read-write device accessor.
    */
   template <typename T, size_t Dim>
-  static data_view<
-      T,
-      Dim,
-      sycl_accessor_access<T, Dim, detail::sycl_device_accessor_t<T, Dim>>>
+  static device_view_type<T, Dim>
   make_view(execution_sycl                    &execution,
             data_buffer<T, Dim, sycl_storage> &buffer) {
-    auto &storage       = detail::buffer_access::storage(buffer);
     using accessor_type = detail::sycl_device_accessor_t<T, Dim>;
+
+    auto &storage = detail::buffer_access::storage(buffer);
+
     return {
         detail::buffer_access::extents(buffer),
         sycl_accessor_access<T, Dim, accessor_type>{
@@ -377,16 +403,13 @@ template <> struct storage_traits<sycl_storage> {
    * @return Read-only device view owning a read-only device accessor.
    */
   template <typename T, size_t Dim>
-  static data_view<
-      const T,
-      Dim,
-      sycl_accessor_access<const T,
-                           Dim,
-                           detail::sycl_device_accessor_t<const T, Dim>>>
+  static device_view_type<const T, Dim>
   make_view(execution_sycl                          &execution,
             const data_buffer<T, Dim, sycl_storage> &buffer) {
-    const auto &storage = detail::buffer_access::storage(buffer);
     using accessor_type = detail::sycl_device_accessor_t<const T, Dim>;
+
+    const auto &storage = detail::buffer_access::storage(buffer);
+
     return {
         detail::buffer_access::extents(buffer),
         sycl_accessor_access<const T, Dim, accessor_type>{
@@ -413,10 +436,15 @@ template <> struct storage_traits<sycl_storage> {
     if (empty(buffer)) {
       return;
     }
+
     auto &storage = detail::buffer_access::storage(buffer);
-    const sycl::host_accessor<T, Dim, sycl::access::mode::read_write> accessor(
-        *storage.buffer);
-    const size_t total = size(buffer);
+
+    using accessor_type =
+        sycl::host_accessor<T, Dim, sycl::access::mode::read_write>;
+
+    const accessor_type accessor(*storage.buffer);
+    const size_t        total = size(buffer);
+
     std::fill(accessor.get_pointer(), accessor.get_pointer() + total, value);
   }
 
@@ -441,11 +469,12 @@ template <> struct storage_traits<sycl_storage> {
     if (empty(buffer)) {
       return;
     }
+
     const auto view = make_view(execution, buffer);
-    parallel_for(
-        execution, extents(buffer), [view, value](const pos<Dim> &index) {
-          view.at(index) = value;
-        });
+
+    parallel_for(execution, extents(buffer), [=](const pos<Dim> &index) {
+      view.at(index) = value;
+    });
   }
 
   /**
@@ -465,13 +494,19 @@ template <> struct storage_traits<sycl_storage> {
   static void copy_from_host(data_buffer<T, Dim, sycl_storage> &buffer,
                              const T                           *src) {
     const size_t total = size(buffer);
+
     assert(src != nullptr || total == 0);
     if (total == 0) {
       return;
     }
+
     auto &storage = detail::buffer_access::storage(buffer);
-    const sycl::host_accessor<T, Dim, sycl::access::mode::read_write> accessor(
-        *storage.buffer);
+
+    using accessor_type =
+        sycl::host_accessor<T, Dim, sycl::access::mode::read_write>;
+
+    const accessor_type accessor(*storage.buffer);
+
     std::copy(src, src + total, accessor.get_pointer());
   }
 
@@ -494,13 +529,17 @@ template <> struct storage_traits<sycl_storage> {
                         data_buffer<T, Dim, sycl_storage> &buffer,
                         const T                           *src) {
     const size_t total = size(buffer);
+
     assert(src != nullptr || total == 0);
     if (total == 0) {
       return;
     }
+
     auto &storage       = detail::buffer_access::storage(buffer);
     using accessor_type = detail::sycl_device_accessor_t<T, Dim>;
+
     const accessor_type accessor(*storage.buffer, *execution.handler_);
+
     execution.handler_->copy(src, accessor);
   }
 
@@ -520,14 +559,20 @@ template <> struct storage_traits<sycl_storage> {
   static void copy_into_host(const data_buffer<T, Dim, sycl_storage> &buffer,
                              T                                       *dst) {
     const size_t total = size(buffer);
+
     assert(dst != nullptr || total == 0);
     if (total == 0) {
       return;
     }
+
     const auto &storage = detail::buffer_access::storage(buffer);
+
     using accessor_type = detail::sycl_host_accessor_t<const T, Dim>;
+
     const accessor_type accessor(*storage.buffer);
-    const T            *source = accessor.get_pointer();
+
+    const T *source = accessor.get_pointer();
+
     std::copy(source, source + total, dst);
   }
 
@@ -550,13 +595,18 @@ template <> struct storage_traits<sycl_storage> {
                         const data_buffer<T, Dim, sycl_storage> &buffer,
                         T                                       *dst) {
     const size_t total = size(buffer);
+
     assert(dst != nullptr || total == 0);
     if (total == 0) {
       return;
     }
+
     const auto &storage = detail::buffer_access::storage(buffer);
+
     using accessor_type = detail::sycl_device_accessor_t<const T, Dim>;
+
     const accessor_type accessor(*storage.buffer, *execution.handler_);
+
     execution.handler_->copy(accessor, dst);
   }
 
@@ -579,20 +629,29 @@ template <> struct storage_traits<sycl_storage> {
     if (&destination == &source) {
       return;
     }
+
     const size_t total = size(destination);
+
     assert(total == size(source));
     if (total == 0) {
       return;
     }
-    auto &destination_storage  = detail::buffer_access::storage(destination);
-    const auto &source_storage = detail::buffer_access::storage(source);
-    const sycl::host_accessor<T, Dim, sycl::access::mode::read_write>
-        destination_accessor(*destination_storage.buffer);
-    const sycl::host_accessor<T, Dim, sycl::access::mode::read> source_accessor(
-        *source_storage.buffer);
-    std::copy(source_accessor.get_pointer(),
-              source_accessor.get_pointer() + total,
-              destination_accessor.get_pointer());
+
+    auto       &dst_storage = detail::buffer_access::storage(destination);
+    const auto &src_storage = detail::buffer_access::storage(source);
+
+    using dst_accessor_type =
+        sycl::host_accessor<T, Dim, sycl::access::mode::read_write>;
+    using src_accessor_type =
+        sycl::host_accessor<T, Dim, sycl::access::mode::read>;
+
+    const dst_accessor_type dst_accessor(*dst_storage.buffer);
+    const src_accessor_type src_accessor(*src_storage.buffer);
+
+    T       *dst = dst_accessor.get_pointer();
+    const T *src = src_accessor.get_pointer();
+
+    std::copy(src, src + total, dst);
   }
 
   /**
@@ -616,18 +675,20 @@ template <> struct storage_traits<sycl_storage> {
     if (&destination == &source) {
       return;
     }
+
     const size_t total = size(destination);
+
     assert(total == size(source));
     if (total == 0) {
       return;
     }
-    const auto source_view      = make_view(execution, source);
-    const auto destination_view = make_view(execution, destination);
-    parallel_for(execution,
-                 extents(destination),
-                 [source_view, destination_view](const pos<Dim> &index) {
-                   destination_view.at(index) = source_view.at(index);
-                 });
+
+    const auto src_view = make_view(execution, source);
+    const auto dst_view = make_view(execution, destination);
+
+    parallel_for(execution, extents(destination), [=](const pos<Dim> &index) {
+      dst_view.at(index) = src_view.at(index);
+    });
   }
 
   /**
@@ -688,6 +749,7 @@ template <> struct storage_traits<sycl_storage> {
   static void min_value(execution_sycl                          &execution,
                         const data_buffer<T, Dim, sycl_storage> &input,
                         data_buffer<T, 1, sycl_storage>         &result) {
+
     detail::sycl_reduce_value<true>(*execution.handler_, input, result);
   }
 
