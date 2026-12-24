@@ -23,6 +23,10 @@ template <size_t Dim> struct is_extent_like<extent<Dim>> : std::true_type {};
 template <typename T>
 inline constexpr bool is_extent_like_v = is_extent_like<T>::value;
 
+template <typename T>
+inline constexpr bool decay_is_extent_like_v =
+    is_extent_like_v<std::decay_t<T>>;
+
 template <typename T> struct extent_dim;
 
 template <typename Int, size_t Dim>
@@ -34,6 +38,9 @@ struct extent_dim<extent<Dim>> : std::integral_constant<size_t, Dim> {};
 
 template <typename T>
 inline constexpr size_t extent_dim_v = extent_dim<T>::value;
+
+template <typename T>
+inline constexpr size_t decay_extent_dim_v = extent_dim_v<std::decay_t<T>>;
 
 template <size_t Dim>
 constexpr size_t flat_size(const extent<Dim> &extents) noexcept {

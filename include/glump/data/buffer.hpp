@@ -34,9 +34,26 @@ struct buffer_access {
   }
 };
 
+template <typename T>
+using remove_cvref_t = std::remove_cv_t<std::remove_reference_t<T>>;
+
+template <typename Execution>
+inline constexpr bool is_host_execution_v =
+    std::is_same_v<remove_cvref_t<Execution>, execution_host>;
+
+template <typename Execution>
+inline constexpr bool is_scoped_execution_v = !is_host_execution_v<Execution>;
+
+template <typename Extents>
+inline constexpr bool is_extent_like_arg_v = decay_is_extent_like_v<Extents>;
+
 template <typename Executor, typename T, size_t Dim>
-using storage_for_t = typename executor_traits<std::remove_cv_t<
-    std::remove_reference_t<Executor>>>::template storage_type<T, Dim>;
+using storage_for_t = typename executor_traits<
+    remove_cvref_t<Executor>>::template storage_type<T, Dim>;
+
+template <typename Executor, typename T, typename Extents>
+using storage_for_extent_t =
+    storage_for_t<Executor, T, detail::decay_extent_dim_v<Extents>>;
 
 template <typename Range>
 using range_const_data_t = decltype(std::declval<const Range &>().data());
@@ -47,9 +64,6 @@ using range_mutable_data_t = decltype(std::declval<Range &>().data());
 template <typename Range>
 using range_size_t = decltype(std::declval<const Range &>().size());
 
-template <typename Pointer>
-using range_element_t = std::remove_cv_t<std::remove_pointer_t<Pointer>>;
-
 template <typename Range, typename T, typename = void>
 struct is_copy_source_range : std::false_type {};
 
@@ -59,8 +73,7 @@ struct is_copy_source_range<
     T,
     std::void_t<range_const_data_t<Range>, range_size_t<Range>>>
     : std::bool_constant<
-          std::is_pointer_v<range_const_data_t<Range>> &&
-          std::is_same_v<range_element_t<range_const_data_t<Range>>, T> &&
+          std::is_convertible_v<range_const_data_t<Range>, const T *> &&
           std::is_convertible_v<range_size_t<Range>, size_t>> {};
 
 template <typename Range, typename T, typename = void>
@@ -73,6 +86,14 @@ struct is_copy_destination_range<
     std::void_t<range_mutable_data_t<Range>, range_size_t<Range>>>
     : std::bool_constant<std::is_same_v<range_mutable_data_t<Range>, T *> &&
                          std::is_convertible_v<range_size_t<Range>, size_t>> {};
+
+template <typename Range, typename T>
+inline constexpr bool is_copy_source_range_v =
+    is_copy_source_range<Range, T>::value;
+
+template <typename Range, typename T>
+inline constexpr bool is_copy_destination_range_v =
+    is_copy_destination_range<Range, T>::value;
 
 template <typename T, size_t Dim, typename Storage, typename... Args>
 data_buffer<T, Dim, Storage> make_buffer_impl(const extent<Dim> &extents,
@@ -221,6 +242,43 @@ template <typename T, size_t Dim>
 using host_buffer = data_buffer<T, Dim, host_storage>;
 
 /**
+ * @brief Convenience alias for a buffer using host storage and an
+ * extent-like argument.
+ *
+ * @tparam T Element type.
+ * @tparam Extents Extent-like argument type.
+ */
+template <typename T, typename Extents>
+using host_buffer_extent_t =
+    host_buffer<T, detail::decay_extent_dim_v<Extents>>;
+
+/**
+ * @brief Convenience alias for a buffer using a storage policy and an
+ * extent-like argument.
+ *
+ * @tparam T Element type.
+ * @tparam Storage Storage policy tag.
+ * @tparam Extents Extent-like argument type.
+ */
+template <typename T, typename Storage, typename Extents>
+using data_buffer_extent_t =
+    data_buffer<T, detail::decay_extent_dim_v<Extents>, Storage>;
+
+/**
+ * @brief Convenience alias for a buffer using the storage policy
+ * of the provided executor and an extent-like argument.
+ *
+ * @tparam T Element type.
+ * @tparam Executor Executor type selecting the storage policy.
+ * @tparam Extents Extent-like argument type.
+ */
+template <typename T, typename Executor, typename Extents>
+using data_buffer_storage_for_t =
+    data_buffer<T,
+                detail::decay_extent_dim_v<Extents>,
+                detail::storage_for_extent_t<Executor, T, Extents>>;
+
+/**
  * @brief Returns the total number of scalar elements in a buffer.
  *
  * Computes the product of all dimensions in @ref glump::extents. The result is
@@ -285,16 +343,12 @@ extents(const data_buffer<T, Dim, Storage> &buffer) noexcept {
  * @return Host-storage buffer with the given shape.
  * @see glump::make_buffer, glump::data_buffer, glump::host_storage
  */
-template <
-    typename T,
-    typename Extents,
-    std::enable_if_t<detail::is_extent_like_v<std::decay_t<Extents>>, int> = 0>
-auto make_buffer(const Extents &extents)
-    -> data_buffer<T,
-                   detail::extent_dim_v<std::decay_t<Extents>>,
-                   host_storage> {
-  using converted_extents = std::decay_t<Extents>;
-  constexpr size_t Dim    = detail::extent_dim_v<converted_extents>;
+template <typename T,
+          typename Extents,
+          std::enable_if_t<detail::is_extent_like_arg_v<Extents>, int> = 0>
+host_buffer_extent_t<T, Extents> make_buffer(const Extents &extents) {
+  constexpr size_t Dim = detail::decay_extent_dim_v<Extents>;
+
   return detail::make_buffer_impl<T, Dim, host_storage>(
       detail::to_extent(extents));
 }
@@ -320,20 +374,15 @@ auto make_buffer(const Extents &extents)
  * @return Buffer using the executor's storage policy.
  * @see glump::executor_traits, glump::storage_traits, glump::make_buffer
  */
-template <
-    typename T,
-    typename Executor,
-    typename Extents,
-    std::enable_if_t<detail::is_extent_like_v<std::decay_t<Extents>>, int> = 0>
-auto make_buffer(Executor &executor, const Extents &extents) -> data_buffer<
-    T,
-    detail::extent_dim_v<std::decay_t<Extents>>,
-    detail::storage_for_t<Executor,
-                          T,
-                          detail::extent_dim_v<std::decay_t<Extents>>>> {
-  using converted_extents = std::decay_t<Extents>;
-  constexpr size_t Dim    = detail::extent_dim_v<converted_extents>;
-  using storage_type      = detail::storage_for_t<Executor, T, Dim>;
+template <typename T,
+          typename Executor,
+          typename Extents,
+          std::enable_if_t<detail::is_extent_like_arg_v<Extents>, int> = 0>
+data_buffer_storage_for_t<T, Executor, Extents>
+make_buffer(Executor &executor, const Extents &extents) {
+  constexpr size_t Dim = detail::decay_extent_dim_v<Extents>;
+  using storage_type   = detail::storage_for_t<Executor, T, Dim>;
+
   return detail::make_buffer_with_executor_impl<T, Dim, storage_type>(
       executor, detail::to_extent(extents));
 }
@@ -359,16 +408,15 @@ auto make_buffer(Executor &executor, const Extents &extents) -> data_buffer<
  * @return Buffer with the requested storage policy.
  * @see glump::storage_traits, glump::make_buffer
  */
-template <
-    typename T,
-    typename Storage,
-    typename Extents,
-    std::enable_if_t<detail::is_extent_like_v<std::decay_t<Extents>>, int> = 0,
-    typename... Args>
-auto make_buffer(const Extents &extents, Args &&...args)
-    -> data_buffer<T, detail::extent_dim_v<std::decay_t<Extents>>, Storage> {
-  using converted_extents = std::decay_t<Extents>;
-  constexpr size_t Dim    = detail::extent_dim_v<converted_extents>;
+template <typename T,
+          typename Storage,
+          typename Extents,
+          std::enable_if_t<detail::is_extent_like_arg_v<Extents>, int> = 0,
+          typename... Args>
+data_buffer_extent_t<T, Storage, Extents> make_buffer(const Extents &extents,
+                                                      Args &&...args) {
+  constexpr size_t Dim = detail::decay_extent_dim_v<Extents>;
+
   return detail::make_buffer_impl<T, Dim, Storage>(detail::to_extent(extents),
                                                    std::forward<Args>(args)...);
 }
@@ -393,17 +441,16 @@ auto make_buffer(const Extents &extents, Args &&...args)
  * @return Buffer with the requested storage policy.
  * @see glump::storage_traits, glump::make_buffer
  */
-template <
-    typename T,
-    typename Storage,
-    typename Executor,
-    typename Extents,
-    std::enable_if_t<detail::is_extent_like_v<std::decay_t<Extents>>, int> = 0,
-    typename... Args>
-auto make_buffer(Executor &executor, const Extents &extents, Args &&...args)
-    -> data_buffer<T, detail::extent_dim_v<std::decay_t<Extents>>, Storage> {
-  using converted_extents = std::decay_t<Extents>;
-  constexpr size_t Dim    = detail::extent_dim_v<converted_extents>;
+template <typename T,
+          typename Storage,
+          typename Executor,
+          typename Extents,
+          std::enable_if_t<detail::is_extent_like_arg_v<Extents>, int> = 0,
+          typename... Args>
+data_buffer_extent_t<T, Storage, Extents>
+make_buffer(Executor &executor, const Extents &extents, Args &&...args) {
+  constexpr size_t Dim = detail::decay_extent_dim_v<Extents>;
+
   return detail::make_buffer_with_executor_impl<T, Dim, Storage>(
       executor, detail::to_extent(extents), std::forward<Args>(args)...);
 }
@@ -440,8 +487,8 @@ auto make_buffer(Executor &executor, const Extents &extents, Args &&...args)
  * @see glump::host_view, glump::data_view, glump::execute
  */
 template <typename Execution, typename T, size_t Dim, typename Storage>
-auto view(Execution &execution, data_buffer<T, Dim, Storage> &buffer)
-    -> decltype(storage_traits<Storage>::make_view(execution, buffer)) {
+typename storage_traits<Storage>::template device_view_type<T, Dim>
+view(Execution &execution, data_buffer<T, Dim, Storage> &buffer) {
   return storage_traits<Storage>::make_view(execution, buffer);
 }
 
@@ -462,8 +509,8 @@ auto view(Execution &execution, data_buffer<T, Dim, Storage> &buffer)
  * @see glump::view, glump::host_view
  */
 template <typename Execution, typename T, size_t Dim, typename Storage>
-auto view(Execution &execution, const data_buffer<T, Dim, Storage> &buffer)
-    -> decltype(storage_traits<Storage>::make_view(execution, buffer)) {
+typename storage_traits<Storage>::template device_view_type<const T, Dim>
+view(Execution &execution, const data_buffer<T, Dim, Storage> &buffer) {
   return storage_traits<Storage>::make_view(execution, buffer);
 }
 
@@ -486,8 +533,8 @@ auto view(Execution &execution, const data_buffer<T, Dim, Storage> &buffer)
  * @see glump::host, glump::view, glump::data_view
  */
 template <typename T, size_t Dim, typename Storage>
-auto host_view(execution_host /*unused*/, data_buffer<T, Dim, Storage> &buffer)
-    -> decltype(storage_traits<Storage>::make_host_view(buffer)) {
+typename storage_traits<Storage>::template host_view_type<T, Dim>
+host_view(execution_host /*unused*/, data_buffer<T, Dim, Storage> &buffer) {
   return storage_traits<Storage>::make_host_view(buffer);
 }
 
@@ -507,9 +554,9 @@ auto host_view(execution_host /*unused*/, data_buffer<T, Dim, Storage> &buffer)
  * @see glump::host_view, glump::view
  */
 template <typename T, size_t Dim, typename Storage>
-auto host_view(execution_host /*unused*/,
-               const data_buffer<T, Dim, Storage> &buffer)
-    -> decltype(storage_traits<Storage>::make_host_view(buffer)) {
+typename storage_traits<Storage>::template host_view_type<const T, Dim>
+host_view(execution_host /*unused*/,
+          const data_buffer<T, Dim, Storage> &buffer) {
   return storage_traits<Storage>::make_host_view(buffer);
 }
 
@@ -566,13 +613,11 @@ void fill(execution_host /*unused*/,
  * @param value Value assigned to every element.
  * @see glump::fill, glump::execute, glump::wait
  */
-template <
-    typename Execution,
-    typename T,
-    size_t Dim,
-    typename Storage,
-    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
-                     int> = 0>
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          std::enable_if_t<detail::is_scoped_execution_v<Execution>, int> = 0>
 void fill(Execution                    &execution,
           data_buffer<T, Dim, Storage> &buffer,
           const T                      &value) {
@@ -616,13 +661,11 @@ void clear(execution_host token, data_buffer<T, Dim, Storage> &buffer) {
  * @param buffer Buffer to clear.
  * @see glump::fill, glump::wait
  */
-template <
-    typename Execution,
-    typename T,
-    size_t Dim,
-    typename Storage,
-    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
-                     int> = 0>
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          std::enable_if_t<detail::is_scoped_execution_v<Execution>, int> = 0>
 void clear(Execution &execution, data_buffer<T, Dim, Storage> &buffer) {
   fill(execution, buffer, T{});
 }
@@ -670,12 +713,11 @@ void copy_from(execution_host /*unused*/,
  * @param range Source range with `size(buffer)` contiguous elements.
  * @see glump::copy_from, glump::copy_into
  */
-template <
-    typename T,
-    size_t Dim,
-    typename Storage,
-    typename Range,
-    std::enable_if_t<detail::is_copy_source_range<Range, T>::value, int> = 0>
+template <typename T,
+          size_t Dim,
+          typename Storage,
+          typename Range,
+          std::enable_if_t<detail::is_copy_source_range_v<Range, T>, int> = 0>
 void copy_from(execution_host /*unused*/,
                data_buffer<T, Dim, Storage> &buffer,
                const Range                  &range) {
@@ -703,13 +745,11 @@ void copy_from(execution_host /*unused*/,
  * @param src Host pointer to at least `size(buffer)` contiguous values.
  * @see glump::copy_from, glump::wait
  */
-template <
-    typename Execution,
-    typename T,
-    size_t Dim,
-    typename Storage,
-    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
-                     int> = 0>
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          std::enable_if_t<detail::is_scoped_execution_v<Execution>, int> = 0>
 void copy_from(Execution                    &execution,
                data_buffer<T, Dim, Storage> &buffer,
                const T                      *src) {
@@ -743,19 +783,14 @@ template <typename Execution,
           size_t Dim,
           typename Storage,
           typename Range,
-          std::enable_if_t<
-              std::is_lvalue_reference_v<Range> &&
-                  !std::is_same_v<std::decay_t<Execution>, execution_host> &&
-                  detail::is_copy_source_range<
-                      std::remove_cv_t<std::remove_reference_t<Range>>,
-                      T>::value,
-              int> = 0>
+          std::enable_if_t<detail::is_scoped_execution_v<Execution> &&
+                               detail::is_copy_source_range_v<Range, T>,
+                           int> = 0>
 void copy_from(Execution                    &execution,
                data_buffer<T, Dim, Storage> &buffer,
-               Range                       &&range) {
-  const auto &source_range = std::forward<Range>(range);
-  GLUMP_DEBUG_ASSERT(source_range.size() == size(buffer));
-  copy_from(execution, buffer, std::as_const(source_range).data());
+               Range                        &range) {
+  GLUMP_DEBUG_ASSERT(range.size() == size(buffer));
+  copy_from(execution, buffer, range.data());
 }
 
 /**
@@ -800,12 +835,12 @@ void copy_into(execution_host /*unused*/,
  * @param range Destination range with `size(buffer)` writable elements.
  * @see glump::copy_into, glump::copy_from
  */
-template <typename T,
-          size_t Dim,
-          typename Storage,
-          typename Range,
-          std::enable_if_t<detail::is_copy_destination_range<Range, T>::value,
-                           int> = 0>
+template <
+    typename T,
+    size_t Dim,
+    typename Storage,
+    typename Range,
+    std::enable_if_t<detail::is_copy_destination_range_v<Range, T>, int> = 0>
 void copy_into(execution_host /*unused*/,
                const data_buffer<T, Dim, Storage> &buffer,
                Range                              &range) {
@@ -834,13 +869,11 @@ void copy_into(execution_host /*unused*/,
  * @param dst Host pointer to at least `size(buffer)` writable elements.
  * @see glump::copy_into, glump::wait
  */
-template <
-    typename Execution,
-    typename T,
-    size_t Dim,
-    typename Storage,
-    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
-                     int> = 0>
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          std::enable_if_t<detail::is_scoped_execution_v<Execution>, int> = 0>
 void copy_into(Execution                          &execution,
                const data_buffer<T, Dim, Storage> &buffer,
                T                                  *dst) {
@@ -869,15 +902,14 @@ void copy_into(Execution                          &execution,
  * @param range Destination range with `size(buffer)` writable elements.
  * @see glump::copy_into, glump::wait
  */
-template <
-    typename Execution,
-    typename T,
-    size_t Dim,
-    typename Storage,
-    typename Range,
-    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host> &&
-                         detail::is_copy_destination_range<Range, T>::value,
-                     int> = 0>
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          typename Range,
+          std::enable_if_t<detail::is_scoped_execution_v<Execution> &&
+                               detail::is_copy_destination_range_v<Range, T>,
+                           int> = 0>
 void copy_into(Execution                          &execution,
                const data_buffer<T, Dim, Storage> &buffer,
                Range                              &range) {
@@ -933,13 +965,11 @@ void copy(execution_host /*unused*/,
  * @param source Source buffer.
  * @see glump::copy, glump::clone, glump::wait
  */
-template <
-    typename Execution,
-    typename T,
-    size_t Dim,
-    typename Storage,
-    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
-                     int> = 0>
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          std::enable_if_t<detail::is_scoped_execution_v<Execution>, int> = 0>
 void copy(Execution                          &execution,
           data_buffer<T, Dim, Storage>       &destination,
           const data_buffer<T, Dim, Storage> &source) {
@@ -1050,13 +1080,11 @@ template <typename T, size_t Dim, typename Storage>
  * @param result One-element result buffer receiving the minimum.
  * @see glump::min_value, glump::wait, glump::copy_into
  */
-template <
-    typename Execution,
-    typename T,
-    size_t Dim,
-    typename Storage,
-    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
-                     int> = 0>
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          std::enable_if_t<detail::is_scoped_execution_v<Execution>, int> = 0>
 void min_value(Execution                          &execution,
                const data_buffer<T, Dim, Storage> &input,
                data_buffer<T, 1, Storage>         &result) {
@@ -1090,13 +1118,11 @@ void min_value(Execution                          &execution,
  * @param result One-element result buffer receiving the maximum.
  * @see glump::max_value, glump::min_value, glump::wait, glump::copy_into
  */
-template <
-    typename Execution,
-    typename T,
-    size_t Dim,
-    typename Storage,
-    std::enable_if_t<!std::is_same_v<std::decay_t<Execution>, execution_host>,
-                     int> = 0>
+template <typename Execution,
+          typename T,
+          size_t Dim,
+          typename Storage,
+          std::enable_if_t<detail::is_scoped_execution_v<Execution>, int> = 0>
 void max_value(Execution                          &execution,
                const data_buffer<T, Dim, Storage> &input,
                data_buffer<T, 1, Storage>         &result) {

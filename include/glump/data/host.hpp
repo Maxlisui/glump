@@ -115,6 +115,28 @@ template <> struct storage_traits<host_storage> {
   template <typename T, size_t Dim> using storage_type = std::vector<T>;
 
   /**
+   * @brief Convenience alias for a host view.
+   *
+   * Equivalent to `data_view<T, Dim, host_pointer_access<T, Dim>>`.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   */
+  template <typename T, size_t Dim>
+  using host_view_type = data_view<T, Dim, host_pointer_access<T, Dim>>;
+
+  /**
+   * @brief Convenience alias for a device view.
+   *
+   * For the host storage policy this is equivalent to `host_view_type`.
+   *
+   * @tparam T Element type.
+   * @tparam Dim Number of dimensions.
+   */
+  template <typename T, size_t Dim>
+  using device_view_type = data_view<T, Dim, host_pointer_access<T, Dim>>;
+
+  /**
    * @brief Allocates host storage for an extent.
    *
    * With no extra arguments, creates a `std::vector<T>` of
@@ -168,7 +190,7 @@ template <> struct storage_traits<host_storage> {
    * @return View holding the vector's data pointer.
    */
   template <typename T, size_t Dim>
-  static data_view<T, Dim, host_pointer_access<T, Dim>>
+  static host_view_type<T, Dim>
   make_host_view(data_buffer<T, Dim, host_storage> &buffer) {
     auto &storage = detail::buffer_access::storage(buffer);
     return {
@@ -186,7 +208,7 @@ template <> struct storage_traits<host_storage> {
    * @return Read-only view holding a const data pointer.
    */
   template <typename T, size_t Dim>
-  static data_view<const T, Dim, host_pointer_access<const T, Dim>>
+  static host_view_type<const T, Dim>
   make_host_view(const data_buffer<T, Dim, host_storage> &buffer) {
     const auto &storage = detail::buffer_access::storage(buffer);
     return {
@@ -207,7 +229,7 @@ template <> struct storage_traits<host_storage> {
    * @return Mutable host view.
    */
   template <typename T, size_t Dim>
-  static data_view<T, Dim, host_pointer_access<T, Dim>>
+  static host_view_type<T, Dim>
   make_view(execution_cpu & /*unused*/,
             data_buffer<T, Dim, host_storage> &buffer) {
     return make_host_view(buffer);
@@ -224,9 +246,8 @@ template <> struct storage_traits<host_storage> {
    * @return Read-only host view.
    */
   template <typename T, size_t Dim>
-  static data_view<const T, Dim, host_pointer_access<const T, Dim>>
-  make_view(execution_cpu & /*unused*/,
-            const data_buffer<T, Dim, host_storage> &buffer) {
+  static host_view_type<const T, Dim>
+  make_view(execution_cpu & /*unused*/, const host_buffer<T, Dim> &buffer) {
     return make_host_view(buffer);
   }
 
@@ -239,8 +260,7 @@ template <> struct storage_traits<host_storage> {
    * @param value Value assigned to all elements.
    */
   template <typename T, size_t Dim>
-  static void fill_host(data_buffer<T, Dim, host_storage> &buffer,
-                        const T                           &value) {
+  static void fill_host(host_buffer<T, Dim> &buffer, const T &value) {
     auto &storage = detail::buffer_access::storage(buffer);
     std::fill(storage.begin(), storage.end(), value);
   }
@@ -257,8 +277,8 @@ template <> struct storage_traits<host_storage> {
    */
   template <typename T, size_t Dim>
   static void fill(execution_cpu & /*unused*/,
-                   data_buffer<T, Dim, host_storage> &buffer,
-                   const T                           &value) {
+                   host_buffer<T, Dim> &buffer,
+                   const T             &value) {
     fill_host(buffer, value);
   }
 
@@ -274,13 +294,14 @@ template <> struct storage_traits<host_storage> {
    * @param src Source pointer to `size(buffer)` contiguous elements.
    */
   template <typename T, size_t Dim>
-  static void copy_from_host(data_buffer<T, Dim, host_storage> &buffer,
-                             const T                           *src) {
-    auto        &storage = detail::buffer_access::storage(buffer);
-    const size_t length  = storage.size();
-    assert(src != nullptr || length == 0);
-    if (length != 0) {
-      std::copy(src, src + length, storage.begin());
+  static void copy_from_host(host_buffer<T, Dim> &buffer, const T *src) {
+    auto &storage = detail::buffer_access::storage(buffer);
+
+    const size_t size = storage.size();
+
+    assert(src != nullptr || size == 0);
+    if (size != 0) {
+      std::copy(src, src + size, storage.begin());
     }
   }
 
@@ -296,8 +317,8 @@ template <> struct storage_traits<host_storage> {
    */
   template <typename T, size_t Dim>
   static void copy_from(execution_cpu & /*unused*/,
-                        data_buffer<T, Dim, host_storage> &buffer,
-                        const T                           *src) {
+                        host_buffer<T, Dim> &buffer,
+                        const T             *src) {
     copy_from_host(buffer, src);
   }
 
@@ -313,12 +334,13 @@ template <> struct storage_traits<host_storage> {
    * @param dst Destination pointer for `size(buffer)` elements.
    */
   template <typename T, size_t Dim>
-  static void copy_into_host(const data_buffer<T, Dim, host_storage> &buffer,
-                             T                                       *dst) {
-    const auto  &storage = detail::buffer_access::storage(buffer);
-    const size_t length  = storage.size();
-    assert(dst != nullptr || length == 0);
-    if (length != 0) {
+  static void copy_into_host(const host_buffer<T, Dim> &buffer, T *dst) {
+    const auto &storage = detail::buffer_access::storage(buffer);
+
+    const size_t size = storage.size();
+
+    assert(dst != nullptr || size == 0);
+    if (size != 0) {
       std::copy(storage.begin(), storage.end(), dst);
     }
   }
@@ -335,8 +357,8 @@ template <> struct storage_traits<host_storage> {
    */
   template <typename T, size_t Dim>
   static void copy_into(execution_cpu & /*unused*/,
-                        const data_buffer<T, Dim, host_storage> &buffer,
-                        T                                       *dst) {
+                        const host_buffer<T, Dim> &buffer,
+                        T                         *dst) {
     copy_into_host(buffer, dst);
   }
 
@@ -352,14 +374,17 @@ template <> struct storage_traits<host_storage> {
    * @param source Source buffer.
    */
   template <typename T, size_t Dim>
-  static void copy_host(data_buffer<T, Dim, host_storage>       &destination,
-                        const data_buffer<T, Dim, host_storage> &source) {
+  static void copy_host(host_buffer<T, Dim>       &destination,
+                        const host_buffer<T, Dim> &source) {
     if (&destination == &source) {
       return;
     }
+
     auto &destination_storage  = detail::buffer_access::storage(destination);
     const auto &source_storage = detail::buffer_access::storage(source);
+
     assert(destination_storage.size() == source_storage.size());
+
     std::copy(source_storage.begin(),
               source_storage.end(),
               destination_storage.begin());
@@ -378,8 +403,8 @@ template <> struct storage_traits<host_storage> {
    */
   template <typename T, size_t Dim>
   static void copy(execution_cpu & /*unused*/,
-                   data_buffer<T, Dim, host_storage>       &destination,
-                   const data_buffer<T, Dim, host_storage> &source) {
+                   host_buffer<T, Dim>       &destination,
+                   const host_buffer<T, Dim> &source) {
     copy_host(destination, source);
   }
 
@@ -395,7 +420,7 @@ template <> struct storage_traits<host_storage> {
    * @return Minimum element value.
    */
   template <typename T, size_t Dim>
-  static T min_value_host(const data_buffer<T, Dim, host_storage> &buffer) {
+  static T min_value_host(const host_buffer<T, Dim> &buffer) {
     return detail::reduce_host_value<true>(buffer);
   }
 
@@ -411,7 +436,7 @@ template <> struct storage_traits<host_storage> {
    * @return Maximum element value.
    */
   template <typename T, size_t Dim>
-  static T max_value_host(const data_buffer<T, Dim, host_storage> &buffer) {
+  static T max_value_host(const host_buffer<T, Dim> &buffer) {
     return detail::reduce_host_value<false>(buffer);
   }
 
@@ -429,10 +454,12 @@ template <> struct storage_traits<host_storage> {
    */
   template <typename T, size_t Dim>
   static void min_value(execution_cpu & /*unused*/,
-                        const data_buffer<T, Dim, host_storage> &input,
-                        data_buffer<T, 1, host_storage>         &result) {
+                        const host_buffer<T, Dim> &input,
+                        host_buffer<T, 1>         &result) {
     auto &result_storage = detail::buffer_access::storage(result);
+
     assert(result_storage.size() == 1);
+
     result_storage[0] = min_value_host(input);
   }
 
@@ -450,10 +477,12 @@ template <> struct storage_traits<host_storage> {
    */
   template <typename T, size_t Dim>
   static void max_value(execution_cpu & /*unused*/,
-                        const data_buffer<T, Dim, host_storage> &input,
-                        data_buffer<T, 1, host_storage>         &result) {
+                        const host_buffer<T, Dim> &input,
+                        host_buffer<T, 1>         &result) {
     auto &result_storage = detail::buffer_access::storage(result);
+
     assert(result_storage.size() == 1);
+
     result_storage[0] = max_value_host(input);
   }
 };
