@@ -6,8 +6,7 @@
 
 #include "glump/data/buffer.hpp"
 #include "glump/execution/sycl.hpp"
-
-#include <sycl/sycl.hpp>
+#include "glump/sycl/sycl.hpp"
 
 #include <algorithm>
 #include <cassert>

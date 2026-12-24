@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <glump/glump.hpp>
+#include <glump/sycl/sycl.hpp>
 
 #include <gtest/gtest.h>
-
-#include <sycl/sycl.hpp>
 
 #include <algorithm>
 #include <array>
