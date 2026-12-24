@@ -7,8 +7,7 @@
 #include "glump/core.hpp"
 #include "glump/detail/indexing.hpp"
 #include "glump/execution/execution.hpp"
-
-#include <sycl/sycl.hpp>
+#include "glump/sycl/sycl.hpp"
 
 #include <cstddef>
 #include <utility>
