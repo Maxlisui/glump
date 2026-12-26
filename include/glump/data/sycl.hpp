@@ -5,16 +5,20 @@
 #if defined(GLUMP_USE_SYCL) && GLUMP_USE_SYCL
 
 #include "glump/data/buffer.hpp"
+#include "glump/data/host.hpp"
 #include "glump/execution/sycl.hpp"
 #include "glump/sycl/sycl.hpp"
 
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
+#include <new>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace glump {
 
@@ -33,6 +37,63 @@ namespace glump {
  * @see glump::executor_sycl, glump::execution_sycl, glump::sycl_accessor_access
  */
 struct sycl_storage {};
+
+/**
+ * @ingroup glump_buffers
+ * @brief Access capability of a SYCL USM storage policy.
+ *
+ * Determines where allocations made by @ref glump::usm_storage can be
+ * accessed: host memory is accessible only on the host, shared memory is
+ * accessible from both host and device, and device memory is accessible only
+ * from device kernels.
+ */
+enum class usm_access : std::uint8_t {
+  host,   ///< Host-only USM (`sycl::malloc_host`).
+  shared, ///< Host- and device-accessible USM (`sycl::malloc_shared`).
+  device, ///< Device-only USM (`sycl::malloc_device`).
+};
+
+/**
+ * @ingroup glump_buffers
+ * @brief Tag type selecting a SYCL USM storage policy.
+ *
+ * @ref glump::storage_traits<usm_storage<Access>> allocates USM memory using
+ * the matching `sycl::malloc_*` function on the queue of a
+ * @ref glump::executor_sycl. USM allocations require an in-order queue; create
+ * them through @ref glump::make_host_usm_buffer,
+ * @ref glump::make_shared_usm_buffer, @ref glump::make_device_usm_buffer, or
+ * `make_buffer<T, Storage>(executor, extents)`. The three access modes are
+ * exposed as the aliases @ref glump::sycl_usm_host_storage,
+ * @ref glump::sycl_usm_shared_storage, and
+ * @ref glump::sycl_usm_device_storage.
+ *
+ * Host-accessible policies can create host views; device-accessible policies
+ * can create scoped views. A shared allocation supports both view kinds.
+ * USM has no accessor-based dependency tracking: scoped operations on the same
+ * in-order queue are ordered by submission, while host access through a host
+ * view is synchronized on view creation but otherwise must not overlap queued
+ * device work. See @ref glump::storage_traits<usm_storage<Access>>.
+ *
+ * @tparam Access USM access mode defining the allocation's capabilities.
+ */
+template <usm_access Access> struct usm_storage {
+  /// Access mode encoded by this policy.
+  static constexpr usm_access access = Access;
+  /// Whether host views and direct host access are valid for this policy.
+  static constexpr bool host_accessible = Access != usm_access::device;
+  /// Whether scoped device views and kernel access are valid for this policy.
+  static constexpr bool device_accessible = Access != usm_access::host;
+};
+
+/// @ingroup glump_buffers
+/// @brief Tag selecting host-only USM storage (`sycl::malloc_host`).
+using sycl_usm_host_storage = usm_storage<usm_access::host>;
+/// @ingroup glump_buffers
+/// @brief Tag selecting shared USM storage (`sycl::malloc_shared`).
+using sycl_usm_shared_storage = usm_storage<usm_access::shared>;
+/// @ingroup glump_buffers
+/// @brief Tag selecting device-only USM storage (`sycl::malloc_device`).
+using sycl_usm_device_storage = usm_storage<usm_access::device>;
 
 namespace detail {
 
@@ -168,6 +229,204 @@ void sycl_reduce_value(sycl::handler                           &handler,
 
     handler.parallel_for(range, reduction, [=](auto index, auto &reducer) {
       reducer.combine(input_accessor[index]);
+    });
+  }
+}
+
+template <typename> inline constexpr bool always_false_v = false;
+
+template <usm_access Access, typename T>
+T *usm_allocate(const sycl::queue &queue, size_t count) {
+  if constexpr (Access == usm_access::host) {
+    return sycl::malloc_host<T>(count, queue);
+  } else if constexpr (Access == usm_access::shared) {
+    return sycl::malloc_shared<T>(count, queue);
+  } else {
+    return sycl::malloc_device<T>(count, queue);
+  }
+}
+
+template <typename T> struct sycl_usm_deleter {
+  mutable sycl::queue queue;
+
+  void operator()(T *pointer) const {
+    if (pointer == nullptr) {
+      return;
+    }
+
+    queue.wait();
+    sycl::free(pointer, queue.get_context());
+  }
+};
+
+template <typename T>
+void usm_blocking_fill(sycl::queue &queue,
+                       T           *pointer,
+                       size_t       count,
+                       const T     &value) {
+  if (count == 0) {
+    return;
+  }
+
+  const auto range = sycl::range<1>{count};
+
+  auto event = queue.submit([&](auto &handler) {
+    handler.parallel_for(range, [=](auto index) { pointer[index[0]] = value; });
+  });
+
+  event.wait_and_throw();
+}
+
+template <typename T>
+void usm_blocking_memcpy(sycl::queue &queue,
+                         T           *destination,
+                         const T     *source,
+                         size_t       count) {
+  if (count == 0) {
+    return;
+  }
+
+  void       *dst = static_cast<void *>(destination);
+  const void *src = static_cast<const void *>(source);
+
+  auto event = queue.memcpy(dst, src, count * sizeof(T));
+
+  event.wait_and_throw();
+}
+
+template <usm_access Access, typename T, size_t Dim>
+struct sycl_usm_buffer_storage {
+  using allocation_type = std::unique_ptr<T, sycl_usm_deleter<T>>;
+  using pointer         = typename allocation_type::pointer;
+
+  static_assert(!std::is_const_v<T>, "SYCL USM storage requires non-const T");
+  static_assert(std::is_trivially_copyable_v<T>,
+                "SYCL USM storage requires trivially copyable T");
+  static_assert(Dim >= 1 && Dim <= 3,
+                "SYCL USM storage supports 1-3 dimensions");
+
+  sycl_usm_buffer_storage(const extent<Dim> &extents, const sycl::queue &queue)
+      : allocation(nullptr, sycl_usm_deleter<T>{queue}) {
+    const size_t total = flat_size(extents);
+
+    if (total == 0) {
+      return;
+    }
+
+    T *pointer = usm_allocate<Access, T>(queue, total);
+    if (pointer == nullptr) {
+      throw std::bad_alloc{};
+    }
+
+    allocation.reset(pointer);
+
+    if constexpr (Access == usm_access::device) {
+      auto fill_queue = queue;
+      usm_blocking_fill(fill_queue, pointer, total, T{});
+    } else {
+      std::fill_n(pointer, total, T{});
+    }
+  }
+
+  sycl_usm_buffer_storage(sycl_usm_buffer_storage &&)            = default;
+  sycl_usm_buffer_storage &operator=(sycl_usm_buffer_storage &&) = default;
+
+  sycl_usm_buffer_storage(const sycl_usm_buffer_storage &)            = delete;
+  sycl_usm_buffer_storage &operator=(const sycl_usm_buffer_storage &) = delete;
+
+  ~sycl_usm_buffer_storage() = default;
+
+  allocation_type allocation;
+};
+
+template <typename Storage>
+sycl::queue &usm_queue(const Storage &storage) noexcept {
+  return storage.allocation.get_deleter().queue;
+}
+
+template <typename Storage>
+typename Storage::pointer usm_data(const Storage &storage) noexcept {
+  return storage.allocation.get();
+}
+
+template <bool Minimum, typename T>
+T usm_reduce_scan(const T *elements, size_t total) {
+  T result = elements[0];
+
+  for (size_t index = 1; index < total; ++index) {
+    result = reduction_combine<Minimum>(result, elements[index]);
+  }
+
+  return result;
+}
+
+template <bool Minimum, usm_access Access, typename T, size_t Dim>
+T usm_reduce_host_value(
+    const data_buffer<T, Dim, usm_storage<Access>> &buffer) {
+  const size_t total = size(buffer);
+
+  assert(total != 0);
+  if (total == 0) {
+    return T{};
+  }
+
+  const auto &storage = buffer_access::storage(buffer);
+  if constexpr (Access == usm_access::device) {
+    auto queue        = usm_queue(storage);
+    auto storage_data = usm_data(storage);
+
+    std::vector<T> host_values(total);
+    usm_blocking_memcpy(queue, host_values.data(), storage_data, total);
+
+    return usm_reduce_scan<Minimum>(host_values.data(), total);
+  } else {
+    if constexpr (Access == usm_access::shared) {
+      usm_queue(storage).wait_and_throw();
+    }
+
+    return usm_reduce_scan<Minimum>(usm_data(storage), total);
+  }
+}
+
+template <bool Minimum, usm_access Access, typename T, size_t Dim>
+void usm_reduce_value(sycl::handler                                  &handler,
+                      const data_buffer<T, Dim, usm_storage<Access>> &input,
+                      data_buffer<T, 1, usm_storage<Access>>         &result) {
+  static_assert(std::is_arithmetic_v<T>,
+                "SYCL reductions require an arithmetic element type");
+
+  const size_t total = size(input);
+
+  assert(total != 0);
+  assert(size(result) == 1);
+  if (total == 0) {
+    return;
+  }
+
+  const auto &input_storage  = buffer_access::storage(input);
+  auto       &result_storage = buffer_access::storage(result);
+
+  const T *input_pointer  = usm_data(input_storage);
+  T       *result_pointer = usm_data(result_storage);
+
+  const auto range    = sycl_range_from_extents(extents(input));
+  const T    identity = reduction_identity<Minimum, T>();
+  const auto properties =
+      sycl::property_list{sycl::property::reduction::initialize_to_identity{}};
+
+  if constexpr (Minimum) {
+    const auto reduction = sycl::reduction(
+        result_pointer, identity, sycl::minimum<>{}, properties);
+
+    handler.parallel_for(range, reduction, [=](auto index, auto &reducer) {
+      reducer.combine(input_pointer[index.get_linear_id()]);
+    });
+  } else {
+    const auto reduction = sycl::reduction(
+        result_pointer, identity, sycl::maximum<>{}, properties);
+
+    handler.parallel_for(range, reduction, [=](auto index, auto &reducer) {
+      reducer.combine(input_pointer[index.get_linear_id()]);
     });
   }
 }
@@ -779,6 +1038,575 @@ public:
     detail::sycl_reduce_value<false>(*execution.handler_, input, result);
   }
 };
+
+/**
+ * @ingroup glump_buffers
+ * @brief Storage traits implementation for @ref glump::usm_storage.
+ *
+ * Owns a USM allocation created with `sycl::malloc_host`,
+ * `sycl::malloc_shared`, or `sycl::malloc_device` according to `Access`.
+ * Buffers must be created with an @ref glump::executor_sycl (or one of the
+ * `make_*_usm_buffer` helpers), and the executor's queue must be in-order. The
+ * storage keeps a copy of that queue, uses it for blocking host operations and
+ * asynchronous USM copies, and waits on it before freeing the allocation.
+ *
+ * Capabilities follow `Access`:
+ * - @ref glump::usm_access::host supports host views and host operations
+ *   only; scoped device views and operations are rejected at compile time.
+ * - @ref glump::usm_access::shared supports both host and device
+ *   views/operations.
+ * - @ref glump::usm_access::device supports device views and operations only;
+ *   host views are rejected at compile time, while `host`-token operations
+ *   perform explicit blocking copies or kernels through the owning queue.
+ *
+ * Creating a shared host view waits for previously submitted work on the
+ * owning queue before exposing the pointer. Because USM has no accessor
+ * machinery, the returned view is a raw pointer and cannot block conflicting
+ * accelerator access until it is destroyed; keep it short-lived and do not
+ * access the buffer from the host while device work is in flight.
+ *
+ * @tparam Access USM access mode of the storage policy.
+ */
+template <usm_access Access> struct storage_traits<usm_storage<Access>> {
+  /**
+   * @brief Owning USM storage type.
+   * @tparam T Trivially copyable element type.
+   * @tparam Dim Number of dimensions in `[1, 3]`.
+   */
+  template <typename T, size_t Dim>
+  using storage_type = detail::sycl_usm_buffer_storage<Access, T, Dim>;
+
+  /// Host view type; a pointer view over host-accessible USM data.
+  template <typename T, size_t Dim>
+  using host_view_type = data_view<T, Dim, host_pointer_access<T, Dim>>;
+
+  /// Device view type; a pointer view over device-accessible USM data.
+  template <typename T, size_t Dim>
+  using device_view_type = data_view<T, Dim, host_pointer_access<T, Dim>>;
+
+  /**
+   * @brief Rejects executor-less creation.
+   *
+   * USM allocations are bound to the context and queue of a
+   * @ref glump::executor_sycl, so the `make` overload without an executor is
+   * not available.
+   */
+  template <typename T, size_t Dim, typename... Args>
+  static storage_type<T, Dim> make(const extent<Dim> & /*unused*/,
+                                   Args &&.../*unused*/) {
+    static_assert(detail::always_false_v<T>,
+                  "SYCL USM storage requires glump::executor_sycl; use "
+                  "make_*_usm_buffer or make_buffer<T, Storage>(executor, "
+                  "extents)");
+    return storage_type<T, Dim>(extent<Dim>{}, sycl::queue{});
+  }
+
+  /**
+   * @brief Allocates and value-initializes USM storage for a SYCL executor.
+   *
+   * Requires an @ref glump::executor_sycl whose queue is in-order (checked
+   * with `GLUMP_DEBUG_ASSERT` in Debug builds). No extra creation arguments
+   * are accepted. Elements are value-initialized to `T{}`.
+   *
+   * @tparam T Trivially copyable element type.
+   * @tparam Dim Number of dimensions in `[1, 3]`.
+   * @tparam Executor Must be @ref glump::executor_sycl.
+   * @tparam Args Must be empty.
+   * @param executor SYCL executor providing the allocation queue.
+   * @param extents Shape of the buffer.
+   * @return Storage owning the USM allocation.
+   */
+  template <typename T, size_t Dim, typename Executor, typename... Args>
+  static storage_type<T, Dim> make_for(Executor          &executor,
+                                       const extent<Dim> &extents,
+                                       Args &&.../*unused*/) {
+    static_assert(
+        std::is_same_v<detail::remove_cvref_t<Executor>, executor_sycl>,
+        "SYCL USM storage requires glump::executor_sycl");
+    static_assert(sizeof...(Args) == 0,
+                  "SYCL USM storage does not accept extra creation arguments");
+
+    constexpr auto is_executor_sycl =
+        std::is_same_v<detail::remove_cvref_t<Executor>, executor_sycl>;
+
+    if constexpr (is_executor_sycl) {
+      auto &queue = executor.queue_;
+      // USM storage requires an in-order queue for ordered submissions.
+      GLUMP_DEBUG_ASSERT(queue.is_in_order());
+      return storage_type<T, Dim>(extents, queue);
+    } else {
+      return storage_type<T, Dim>(extents, sycl::queue{});
+    }
+  }
+
+  /**
+   * @brief Creates a mutable host view over host-accessible USM memory.
+   *
+   * For shared USM, waits for previously submitted work on the owning queue
+   * before returning the view. Device-only USM is rejected at compile time.
+   * The returned view is a raw pointer and does not prevent later conflicting
+   * kernel submissions; keep it short-lived.
+   */
+  template <typename T, size_t Dim>
+  static host_view_type<T, Dim>
+  make_host_view(data_buffer<T, Dim, usm_storage<Access>> &buffer) {
+    static_assert(Access != usm_access::device,
+                  "sycl_usm_device_storage is not host-accessible; use "
+                  "copy_into(host, ...) or a scoped copy");
+
+    auto &storage = detail::buffer_access::storage(buffer);
+
+    if constexpr (Access == usm_access::shared) {
+      detail::usm_queue(storage).wait_and_throw();
+    }
+
+    return {
+        detail::buffer_access::extents(buffer),
+        host_pointer_access<T, Dim>{detail::usm_data(storage)},
+    };
+  }
+
+  /**
+   * @brief Creates a read-only host view over host-accessible USM memory.
+   *
+   * Same synchronization and capability rules as the mutable overload.
+   */
+  template <typename T, size_t Dim>
+  static host_view_type<const T, Dim>
+  make_host_view(const data_buffer<T, Dim, usm_storage<Access>> &buffer) {
+    static_assert(Access != usm_access::device,
+                  "sycl_usm_device_storage is not host-accessible; use "
+                  "copy_into(host, ...) or a scoped copy");
+
+    const auto &storage = detail::buffer_access::storage(buffer);
+
+    if constexpr (Access == usm_access::shared) {
+      detail::usm_queue(storage).wait_and_throw();
+    }
+
+    return {
+        detail::buffer_access::extents(buffer),
+        host_pointer_access<const T, Dim>{detail::usm_data(storage)},
+    };
+  }
+
+  /**
+   * @brief Creates a mutable pointer view for device-accessible USM memory.
+   *
+   * The execution handle is not needed to bind an accessor because USM
+   * memory is addressed directly; the parameter is kept for API uniformity.
+   * Host-only USM is rejected at compile time. The view is valid for the
+   * lifetime of the allocation and is ordered with other submissions only by
+   * the in-order queue.
+   */
+  template <typename T, size_t Dim>
+  static device_view_type<T, Dim>
+  make_view(execution_sycl & /*unused*/,
+            data_buffer<T, Dim, usm_storage<Access>> &buffer) {
+    static_assert(Access != usm_access::host,
+                  "sycl_usm_host_storage is not device-accessible");
+
+    auto &storage = detail::buffer_access::storage(buffer);
+
+    return {
+        detail::buffer_access::extents(buffer),
+        host_pointer_access<T, Dim>{detail::usm_data(storage)},
+    };
+  }
+
+  /**
+   * @brief Creates a read-only pointer view for device-accessible USM memory.
+   */
+  template <typename T, size_t Dim>
+  static device_view_type<const T, Dim>
+  make_view(execution_sycl & /*unused*/,
+            const data_buffer<T, Dim, usm_storage<Access>> &buffer) {
+    static_assert(Access != usm_access::host,
+                  "sycl_usm_host_storage is not device-accessible");
+
+    const auto &storage = detail::buffer_access::storage(buffer);
+
+    return {
+        detail::buffer_access::extents(buffer),
+        host_pointer_access<const T, Dim>{detail::usm_data(storage)},
+    };
+  }
+
+  /**
+   * @brief Fills a USM buffer synchronously.
+   *
+   * Host and shared allocations are filled directly on the host after
+   * synchronizing the owning queue for shared memory. Device-only allocations
+   * record a fill kernel on the owning queue and wait for its completion.
+   */
+  template <typename T, size_t Dim>
+  static void fill_host(data_buffer<T, Dim, usm_storage<Access>> &buffer,
+                        const T                                  &value) {
+    const size_t total = size(buffer);
+    if (total == 0) {
+      return;
+    }
+
+    auto &storage = detail::buffer_access::storage(buffer);
+    T    *data    = detail::usm_data(storage);
+
+    if constexpr (Access == usm_access::device) {
+      detail::usm_blocking_fill(detail::usm_queue(storage), data, total, value);
+    } else {
+      if constexpr (Access == usm_access::shared) {
+        detail::usm_queue(storage).wait_and_throw();
+      }
+
+      std::fill_n(data, total, value);
+    }
+  }
+
+  /**
+   * @brief Records a fill kernel for device-accessible USM storage.
+   *
+   * Host-only USM is rejected at compile time. Completion is tied to the
+   * enclosing command group.
+   */
+  template <typename T, size_t Dim>
+  static void fill(execution_sycl                           &execution,
+                   data_buffer<T, Dim, usm_storage<Access>> &buffer,
+                   const T                                  &value) {
+    static_assert(Access != usm_access::host,
+                  "sycl_usm_host_storage is not device-accessible");
+
+    if (empty(buffer)) {
+      return;
+    }
+
+    const auto view = make_view(execution, buffer);
+    parallel_for(execution, extents(buffer), [=](const pos<Dim> &index) {
+      view.at(index) = value;
+    });
+  }
+
+  /**
+   * @brief Copies host memory into a USM buffer synchronously.
+   *
+   * Shared and host-accessible allocations copy directly after synchronizing
+   * the owning queue when needed. Device-only allocations enqueue a copy on
+   * the owning queue and wait for completion. A null `src` is allowed only
+   * for an empty buffer.
+   */
+  template <typename T, size_t Dim>
+  static void copy_from_host(data_buffer<T, Dim, usm_storage<Access>> &buffer,
+                             const T                                  *src) {
+    const size_t total = size(buffer);
+
+    assert(src != nullptr || total == 0);
+    if (total == 0) {
+      return;
+    }
+
+    auto &storage = detail::buffer_access::storage(buffer);
+    T    *data    = detail::usm_data(storage);
+
+    if constexpr (Access == usm_access::device) {
+      detail::usm_blocking_memcpy(detail::usm_queue(storage), data, src, total);
+    } else {
+      if constexpr (Access == usm_access::shared) {
+        detail::usm_queue(storage).wait_and_throw();
+      }
+
+      std::copy(src, src + total, data);
+    }
+  }
+
+  /**
+   * @brief Records an asynchronous host-to-USM copy on the SYCL handler.
+   *
+   * Host-only USM is rejected at compile time. The source pointer must remain
+   * valid and unmodified until the enclosing dependency completes.
+   */
+  template <typename T, size_t Dim>
+  static void copy_from(execution_sycl                           &execution,
+                        data_buffer<T, Dim, usm_storage<Access>> &buffer,
+                        const T                                  *src) {
+    static_assert(Access != usm_access::host,
+                  "sycl_usm_host_storage is not device-accessible");
+
+    const size_t total = size(buffer);
+
+    assert(src != nullptr || total == 0);
+    if (total == 0) {
+      return;
+    }
+
+    auto &storage = detail::buffer_access::storage(buffer);
+
+    auto       *destination = static_cast<void *>(detail::usm_data(storage));
+    const auto *source      = static_cast<const void *>(src);
+
+    execution.handler_->memcpy(destination, source, total * sizeof(T));
+  }
+
+  /**
+   * @brief Copies a USM buffer into host memory synchronously.
+   *
+   * Shared and host-accessible allocations copy directly after synchronizing
+   * the owning queue when needed. Device-only allocations enqueue a copy on
+   * the owning queue and wait for completion. Accepts a const buffer.
+   */
+  template <typename T, size_t Dim>
+  static void
+  copy_into_host(const data_buffer<T, Dim, usm_storage<Access>> &buffer,
+                 T                                              *dst) {
+    const size_t total = size(buffer);
+    assert(dst != nullptr || total == 0);
+    if (total == 0) {
+      return;
+    }
+
+    const auto &storage = detail::buffer_access::storage(buffer);
+    const T    *data    = detail::usm_data(storage);
+
+    if constexpr (Access == usm_access::device) {
+      detail::usm_blocking_memcpy(detail::usm_queue(storage), dst, data, total);
+    } else {
+      if constexpr (Access == usm_access::shared) {
+        detail::usm_queue(storage).wait_and_throw();
+      }
+
+      std::copy(data, data + total, dst);
+    }
+  }
+
+  /**
+   * @brief Records an asynchronous USM-to-host copy on the SYCL handler.
+   *
+   * Host-only USM is rejected at compile time. The destination pointer must
+   * remain valid and must not be read until the enclosing dependency completes.
+   */
+  template <typename T, size_t Dim>
+  static void copy_into(execution_sycl &execution,
+                        const data_buffer<T, Dim, usm_storage<Access>> &buffer,
+                        T                                              *dst) {
+    static_assert(Access != usm_access::host,
+                  "sycl_usm_host_storage is not device-accessible");
+
+    const size_t total = size(buffer);
+
+    assert(dst != nullptr || total == 0);
+    if (total == 0) {
+      return;
+    }
+
+    const auto &storage = detail::buffer_access::storage(buffer);
+
+    auto       *destination = static_cast<void *>(dst);
+    const void *source = static_cast<const void *>(detail::usm_data(storage));
+
+    execution.handler_->memcpy(destination, source, total * sizeof(T));
+  }
+
+  /**
+   * @brief Copies one USM buffer into another synchronously.
+   *
+   * Both buffers use the same USM access policy. Device-only storage enqueues
+   * a copy on the destination queue and waits; host-accessible storage copies
+   * directly after synchronizing the relevant owning queues.
+   */
+  template <typename T, size_t Dim>
+  static void
+  copy_host(data_buffer<T, Dim, usm_storage<Access>>       &destination,
+            const data_buffer<T, Dim, usm_storage<Access>> &source) {
+    if (&destination == &source) {
+      return;
+    }
+
+    const size_t total = size(destination);
+
+    assert(total == size(source));
+    if (total == 0) {
+      return;
+    }
+
+    auto &destination_storage  = detail::buffer_access::storage(destination);
+    const auto &source_storage = detail::buffer_access::storage(source);
+
+    T       *destination_data = detail::usm_data(destination_storage);
+    const T *source_data      = detail::usm_data(source_storage);
+
+    if constexpr (Access == usm_access::device) {
+      detail::usm_queue(source_storage).wait_and_throw();
+
+      detail::usm_blocking_memcpy(detail::usm_queue(destination_storage),
+                                  destination_data,
+                                  source_data,
+                                  total);
+    } else {
+      if constexpr (Access == usm_access::shared) {
+        detail::usm_queue(destination_storage).wait_and_throw();
+        detail::usm_queue(source_storage).wait_and_throw();
+      }
+
+      std::copy(source_data, source_data + total, destination_data);
+    }
+  }
+
+  /**
+   * @brief Records an asynchronous copy between two USM buffers.
+   *
+   * Host-only USM is rejected at compile time.
+   */
+  template <typename T, size_t Dim>
+  static void copy(execution_sycl                                 &execution,
+                   data_buffer<T, Dim, usm_storage<Access>>       &destination,
+                   const data_buffer<T, Dim, usm_storage<Access>> &source) {
+    static_assert(Access != usm_access::host,
+                  "sycl_usm_host_storage is not device-accessible");
+
+    if (&destination == &source) {
+      return;
+    }
+
+    const size_t total = size(destination);
+
+    assert(total == size(source));
+    if (total == 0) {
+      return;
+    }
+
+    auto &destination_storage  = detail::buffer_access::storage(destination);
+    const auto &source_storage = detail::buffer_access::storage(source);
+
+    auto *dst = static_cast<void *>(detail::usm_data(destination_storage));
+    const auto *src =
+        static_cast<const void *>(detail::usm_data(source_storage));
+
+    execution.handler_->memcpy(dst, src, total * sizeof(T));
+  }
+
+  /**
+   * @brief Computes the minimum element of a USM buffer synchronously.
+   *
+   * Host-accessible allocations scan directly (synchronizing the owning queue
+   * for shared memory); device-only allocations copy to host scratch memory
+   * and scan there, blocking until the copy completes.
+   */
+  template <typename T, size_t Dim>
+  static T
+  min_value_host(const data_buffer<T, Dim, usm_storage<Access>> &buffer) {
+    return detail::usm_reduce_host_value<true>(buffer);
+  }
+
+  /**
+   * @brief Computes the maximum element of a USM buffer synchronously.
+   *
+   * Same synchronization behavior as @ref min_value_host.
+   */
+  template <typename T, size_t Dim>
+  static T
+  max_value_host(const data_buffer<T, Dim, usm_storage<Access>> &buffer) {
+    return detail::usm_reduce_host_value<false>(buffer);
+  }
+
+  /**
+   * @brief Records a parallel minimum reduction over a USM buffer.
+   *
+   * Host-only USM is rejected at compile time. Uses a USM-pointer
+   * `sycl::reduction` on the execution handler and writes asynchronously into
+   * the single element of `result` without waiting on the queue.
+   */
+  template <typename T, size_t Dim>
+  static void min_value(execution_sycl &execution,
+                        const data_buffer<T, Dim, usm_storage<Access>> &input,
+                        data_buffer<T, 1, usm_storage<Access>> &result) {
+    static_assert(Access != usm_access::host,
+                  "sycl_usm_host_storage is not device-accessible");
+
+    detail::usm_reduce_value<true>(*execution.handler_, input, result);
+  }
+
+  /**
+   * @brief Records a parallel maximum reduction over a USM buffer.
+   *
+   * Same requirements and asynchronous behavior as @ref min_value.
+   */
+  template <typename T, size_t Dim>
+  static void max_value(execution_sycl &execution,
+                        const data_buffer<T, Dim, usm_storage<Access>> &input,
+                        data_buffer<T, 1, usm_storage<Access>> &result) {
+    static_assert(Access != usm_access::host,
+                  "sycl_usm_host_storage is not device-accessible");
+
+    detail::usm_reduce_value<false>(*execution.handler_, input, result);
+  }
+};
+
+/**
+ * @ingroup glump_buffers
+ * @brief Clones a USM buffer on the same queue that owns its allocation.
+ *
+ * Unlike the generic @ref glump::clone overload, USM creation needs the
+ * executor queue, so the copy is allocated against the source buffer's owning
+ * queue and synchronously populated through the host path.
+ */
+template <typename T, size_t Dim, usm_access Access>
+auto clone(execution_host /*unused*/,
+           const data_buffer<T, Dim, usm_storage<Access>> &source)
+    -> data_buffer<T, Dim, usm_storage<Access>> {
+  const auto &source_storage = detail::buffer_access::storage(source);
+
+  detail::sycl_usm_buffer_storage<Access, T, Dim> storage(
+      extents(source), detail::usm_queue(source_storage));
+
+  data_buffer<T, Dim, usm_storage<Access>> result(extents(source),
+                                                  std::move(storage));
+
+  storage_traits<usm_storage<Access>>::copy_host(result, source);
+
+  return result;
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Creates a host-only USM buffer for a SYCL executor.
+ *
+ * Equivalent to `make_buffer<T, sycl_usm_host_storage>(executor, extents)`.
+ * The executor's queue must be in-order. Elements are value-initialized.
+ */
+template <typename T,
+          typename Extents,
+          std::enable_if_t<detail::is_extent_like_arg_v<Extents>, int> = 0>
+data_buffer_extent_t<T, sycl_usm_host_storage, Extents>
+make_host_usm_buffer(executor_sycl &executor, const Extents &extents) {
+  return make_buffer<T, sycl_usm_host_storage>(executor, extents);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Creates a shared USM buffer for a SYCL executor.
+ *
+ * Equivalent to `make_buffer<T, sycl_usm_shared_storage>(executor, extents)`.
+ * The executor's queue must be in-order. Elements are value-initialized.
+ */
+template <typename T,
+          typename Extents,
+          std::enable_if_t<detail::is_extent_like_arg_v<Extents>, int> = 0>
+data_buffer_extent_t<T, sycl_usm_shared_storage, Extents>
+make_shared_usm_buffer(executor_sycl &executor, const Extents &extents) {
+  return make_buffer<T, sycl_usm_shared_storage>(executor, extents);
+}
+
+/**
+ * @ingroup glump_buffers
+ * @brief Creates a device-only USM buffer for a SYCL executor.
+ *
+ * Equivalent to `make_buffer<T, sycl_usm_device_storage>(executor, extents)`.
+ * The executor's queue must be in-order. Elements are value-initialized.
+ */
+template <typename T,
+          typename Extents,
+          std::enable_if_t<detail::is_extent_like_arg_v<Extents>, int> = 0>
+data_buffer_extent_t<T, sycl_usm_device_storage, Extents>
+make_device_usm_buffer(executor_sycl &executor, const Extents &extents) {
+  return make_buffer<T, sycl_usm_device_storage>(executor, extents);
+}
 
 } // namespace glump
 
