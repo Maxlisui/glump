@@ -72,6 +72,53 @@ host accessors. See {doc}`../api/buffers`,
 {doc}`../api/views`, and {doc}`../api/execution` for the detailed SYCL storage
 and execution behavior.
 
+## USM buffers
+
+USM storage policies are `glump::sycl_usm_host_storage`,
+`glump::sycl_usm_shared_storage`, and `glump::sycl_usm_device_storage`
+(`glump::usm_storage<glump::usm_access>` aliases). They are created with a
+`glump::executor_sycl`-backed queue or the convenience factories
+`make_host_usm_buffer`, `make_shared_usm_buffer`, and
+`make_device_usm_buffer`:
+
+```cpp
+glump::executor_sycl executor{
+    sycl::queue{sycl::property_list{sycl::property::queue::in_order{}}}};
+
+auto host_usm = glump::make_host_usm_buffer<int>(executor, std::array{4});
+auto shared_usm = glump::make_shared_usm_buffer<int>(executor, std::array{4});
+auto device_usm = glump::make_device_usm_buffer<int>(executor, std::array{4});
+
+auto host_view = glump::host_view(glump::host, shared_usm);
+auto device_view = glump::view(execution, device_usm);
+```
+
+USM storage requires an **in-order** `sycl::queue` (checked with
+`GLUMP_DEBUG_ASSERT` in Debug builds). Unlike SYCL buffers, USM has no
+accessor-based dependency tracking or access locking, so the in-order queue
+orders sequential Glump submissions while host access to shared memory must be
+sequenced explicitly by the user.
+
+- **Host USM** (`sycl::malloc_host`) supports host views and host-token
+  operations only; scoped device views and operations are compile-time errors.
+- **Shared USM** (`sycl::malloc_shared`) supports both host and scoped device
+  views/operations. Creating a host view waits for previously submitted work on
+  the owning queue before exposing the pointer. The view is still a raw
+  pointer: it does not lock out later kernel submissions, so keep it
+  short-lived and do not access shared memory from the host while conflicting
+  device work is in flight.
+- **Device USM** (`sycl::malloc_device`) supports scoped device views and
+  operations only; `host_view` is a compile-time error. Host-token operations
+  (`fill`, `copy_from`, `copy_into`, `copy`, reductions) remain available as
+  explicitly blocking queue submissions/copies, and `clone(glump::host, ...)`
+  allocates on the source buffer's queue.
+
+USM buffers hold a copy of their owning queue; their destructor waits on it
+before calling `sycl::free`, and scoped copies use `sycl::handler::memcpy` or
+kernels on that in-order queue. Using a USM buffer from another queue in the
+same context is outside this automatic ordering guarantee. See
+{doc}`../api/buffers` for the full operation list and capability rules.
+
 ## Toolchain notes
 
 - **AdaptiveCpp:** the repository test build uses
