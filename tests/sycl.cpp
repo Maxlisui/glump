@@ -279,4 +279,171 @@ TEST_F(SyclExecutorTest, MoveOnlyBuffer) {
   EXPECT_EQ(glump::host_view(host, moved).at(1), 4);
 }
 
+struct SyclUsmTest : ::testing::Test {
+  glump::executor_sycl executor{
+      sycl::queue{sycl::property_list{sycl::property::queue::in_order{}}}};
+};
+
+TEST_F(SyclUsmTest, StorageCapabilitiesAndFactories) {
+  static_assert(glump::sycl_usm_host_storage::host_accessible);
+  static_assert(!glump::sycl_usm_host_storage::device_accessible);
+  static_assert(glump::sycl_usm_shared_storage::host_accessible);
+  static_assert(glump::sycl_usm_shared_storage::device_accessible);
+  static_assert(!glump::sycl_usm_device_storage::host_accessible);
+  static_assert(glump::sycl_usm_device_storage::device_accessible);
+
+  auto host_buffer = glump::make_host_usm_buffer<int>(executor, std::array{2});
+  auto shared_buffer =
+      glump::make_shared_usm_buffer<int>(executor, std::array{2, 2});
+  auto device_buffer =
+      glump::make_device_usm_buffer<double>(executor, std::array{3});
+
+  static_assert(
+      std::is_same_v<std::remove_const_t<decltype(host_buffer)>,
+                     glump::data_buffer<int, 1, glump::sycl_usm_host_storage>>);
+  static_assert(std::is_same_v<
+                std::remove_const_t<decltype(shared_buffer)>,
+                glump::data_buffer<int, 2, glump::sycl_usm_shared_storage>>);
+  static_assert(std::is_same_v<
+                std::remove_const_t<decltype(device_buffer)>,
+                glump::data_buffer<double, 1, glump::sycl_usm_device_storage>>);
+
+  EXPECT_EQ(glump::size(host_buffer), 2);
+  EXPECT_EQ(glump::size(shared_buffer), 4);
+  EXPECT_EQ(glump::size(device_buffer), 3);
+}
+
+TEST_F(SyclUsmTest, HostUsmBufferOperations) {
+  auto buffer = glump::make_host_usm_buffer<int>(executor, std::array{2, 2});
+
+  EXPECT_EQ(glump::host_view(host, buffer).at(0, 0), 0);
+  glump::fill(host, buffer, 5);
+  EXPECT_EQ(glump::host_view(host, buffer).at(1, 1), 5);
+
+  const std::vector<int> input{1, 2, 3, 4};
+  glump::copy_from(host, buffer, input);
+  std::vector<int> output(input.size());
+  glump::copy_into(host, std::as_const(buffer), output);
+  EXPECT_EQ(output, input);
+
+  auto target = glump::make_host_usm_buffer<int>(executor, std::array{2, 2});
+  glump::copy(host, target, std::as_const(buffer));
+  glump::copy_into(host, std::as_const(target), output);
+  EXPECT_EQ(output, input);
+
+  auto clone = glump::clone(host, std::as_const(buffer));
+  glump::clear(host, buffer);
+  glump::copy_into(host, std::as_const(clone), output);
+  EXPECT_EQ(output, input);
+  EXPECT_EQ(glump::min_value(host, std::as_const(clone)), 1);
+  EXPECT_EQ(glump::max_value(host, std::as_const(clone)), 4);
+}
+
+TEST_F(SyclUsmTest, SharedUsmHostAndScopedAccess) {
+  auto buffer =
+      glump::make_shared_usm_buffer<double>(executor, std::array{2, 2});
+  glump::fill(host, buffer, 1.0);
+
+  glump::execute(executor, [&](auto &execution) {
+    const auto view = glump::view(execution, buffer);
+    glump::parallel_for(
+        execution, glump::extents(buffer), [view](const glump::pos<2> &index) {
+          view.at(index) += 2.0;
+        });
+  });
+  // Creating a host view synchronizes with previously submitted work.
+  EXPECT_EQ(glump::host_view(host, buffer).at(0, 0), 3.0);
+
+  const std::vector<double> values{5.0, -2.0, 9.0, 7.0};
+  glump::execute(executor, [&](auto &execution) {
+    glump::copy_from(execution, buffer, values.data());
+  });
+  glump::wait(executor);
+
+  std::array<double, 4> output{};
+  glump::copy_into(host, std::as_const(buffer), output.data());
+  EXPECT_EQ(output, (std::array<double, 4>{5.0, -2.0, 9.0, 7.0}));
+
+  auto target =
+      glump::make_shared_usm_buffer<double>(executor, std::array{2, 2});
+  glump::execute(executor, [&](auto &execution) {
+    glump::copy(execution, target, std::as_const(buffer));
+  });
+  glump::wait(executor);
+  glump::copy_into(host, std::as_const(target), output.data());
+  EXPECT_EQ(output, (std::array<double, 4>{5.0, -2.0, 9.0, 7.0}));
+
+  auto result = glump::make_shared_usm_buffer<double>(executor, std::array{1});
+  glump::execute(executor, [&](auto &execution) {
+    glump::min_value(execution, std::as_const(target), result);
+  });
+  glump::wait(executor);
+  EXPECT_EQ(glump::min_value(host, std::as_const(result)), -2.0);
+  EXPECT_EQ(glump::max_value(host, std::as_const(target)), 9.0);
+
+  auto clone = glump::clone(host, std::as_const(target));
+  glump::fill(host, target, 0.0);
+  glump::copy_into(host, std::as_const(clone), output.data());
+  EXPECT_EQ(output, (std::array<double, 4>{5.0, -2.0, 9.0, 7.0}));
+
+  // Host operations synchronize with outstanding shared-memory work.
+  glump::execute(executor,
+                 [&](auto &execution) { glump::fill(execution, target, 8.0); });
+  glump::copy_into(host, std::as_const(target), output.data());
+  EXPECT_EQ(output, (std::array<double, 4>{8.0, 8.0, 8.0, 8.0}));
+}
+
+TEST_F(SyclUsmTest, DeviceUsmOperationsAndBlockingHostAccess) {
+  auto buffer = glump::make_device_usm_buffer<int>(executor, std::array{2, 2});
+
+  std::array<int, 4> output{};
+  glump::copy_into(host, std::as_const(buffer), output.data());
+  EXPECT_EQ(output, (std::array<int, 4>{0, 0, 0, 0}));
+
+  const std::vector<int> input{5, -2, 9, 7};
+  glump::copy_from(host, buffer, input);
+  glump::copy_into(host, std::as_const(buffer), output.data());
+  EXPECT_EQ(output, (std::array<int, 4>{5, -2, 9, 7}));
+  EXPECT_EQ(glump::min_value(host, std::as_const(buffer)), -2);
+  EXPECT_EQ(glump::max_value(host, std::as_const(buffer)), 9);
+
+  glump::fill(host, buffer, 3);
+  glump::execute(executor, [&](auto &execution) {
+    const auto view = glump::view(execution, buffer);
+    glump::parallel_for(
+        execution, glump::extents(buffer), [view](const glump::pos<2> &index) {
+          view.at(index) += 1;
+        });
+  });
+  glump::wait(executor);
+  glump::copy_into(host, std::as_const(buffer), output.data());
+  EXPECT_EQ(output, (std::array<int, 4>{4, 4, 4, 4}));
+
+  auto target = glump::make_device_usm_buffer<int>(executor, std::array{2, 2});
+  glump::execute(executor, [&](auto &execution) {
+    glump::copy(execution, target, std::as_const(buffer));
+  });
+  glump::wait(executor);
+  glump::copy_into(host, std::as_const(target), output.data());
+  EXPECT_EQ(output, (std::array<int, 4>{4, 4, 4, 4}));
+
+  auto result = glump::make_device_usm_buffer<int>(executor, std::array{1});
+  glump::execute(executor, [&](auto &execution) {
+    glump::max_value(execution, std::as_const(target), result);
+  });
+  glump::wait(executor);
+  EXPECT_EQ(glump::max_value(host, std::as_const(result)), 4);
+
+  auto clone = glump::clone(host, std::as_const(target));
+  glump::fill(host, target, 0);
+  glump::copy_into(host, std::as_const(clone), output.data());
+  EXPECT_EQ(output, (std::array<int, 4>{4, 4, 4, 4}));
+
+  auto destination =
+      glump::make_device_usm_buffer<int>(executor, std::array{2, 2});
+  glump::copy(host, destination, std::as_const(clone));
+  glump::copy_into(host, std::as_const(destination), output.data());
+  EXPECT_EQ(output, (std::array<int, 4>{4, 4, 4, 4}));
+}
+
 } // namespace

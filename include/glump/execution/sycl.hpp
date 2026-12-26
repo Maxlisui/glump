@@ -50,6 +50,7 @@ template <size_t Dim> sycl::id<Dim> sycl_id_from_pos(const pos<Dim> &index) {
  */
 class executor_sycl {
   friend struct executor_traits<executor_sycl>;
+  template <typename> friend struct storage_traits;
 
 public:
   /**

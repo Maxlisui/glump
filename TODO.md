@@ -9,7 +9,19 @@
   - [x] Buffer-to-buffer copy or clone (`get_copy` equivalent).
   - [x] Convenience copy overloads for contiguous ranges (`std::vector`, etc.); currently only raw pointers are supported.
 - [ ] USM and `ptr_view`
-  - [ ] USM storage policies with distinct host/shared/device capabilities.
+  - [x] USM storage policies with distinct host/shared/device capabilities.
+  - [ ] Remove the in-order queue requirement for USM storage once
+    dependencies are threaded into submission. Two possible approaches:
+    - [ ] Executor-tail chaining: `executor_sycl` remembers its last submission
+      event and makes each new command group depend on it via
+      `handler::depends_on` (and blocking host operations wait on it too), so
+      Glump submissions stay ordered on an out-of-order queue without changing
+      the user-facing API.
+    - [ ] Explicit dependencies (preferred): extend the execution/operation API
+      to accept dependency events and call `handler::depends_on`. Dependency
+      tracking belongs to the user, not the library; automatic per-allocation
+      tracking is not our task. Note that Celerity cannot use USM anyway, so
+      this is a small addition when needed.
   - [x] Use SYCL's built-in `sycl::reduction` for `min_value`/`max_value`. AdaptiveCpp 25.10 can crash in its accelerated-CPU `SubCfgFormationPass` on reduction kernels, so the Nix dev shell and CI use `ACPP_TARGETS=omp.library-only`; override `ACPP_TARGETS=omp` on toolchains without that issue. Also validate the built-in path with DPC++.
   - [ ] `ptr_view` built on the existing layout and access-policy machinery.
 - [ ] DPC++ validation
